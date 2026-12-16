@@ -1,0 +1,9 @@
+id = "wuyuxiangX.rexstage"
+name = "RexStage"
+version = "0.10.0"
+description = "Native zero-flicker multi-tab visual stage pane for Rex (Web, HTML, Offline Markdown/Mermaid/KaTeX, Image Diff, Video 206, Audio, PDF)."
+license = "MIT"
+config = "lua/init.lua"
+
+[[build]]
+run = ["./install.sh"]

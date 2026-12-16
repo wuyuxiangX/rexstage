@@ -1,0 +1,241 @@
+#!/bin/bash
+# Holds a Rex pane for a RexStage panel. On the local Mac, RexStage draws a
+# native WebKit overlay over this pane; on remote Rex clients (iPhone / iPad /
+# another Mac), this terminal renders an interactive Remote Stage card where
+# pressing Enter (or tapping the link) opens the encrypted forwarded viewer.
+set -u
+shopt -s execfail
+PATH="$PATH:/usr/bin:/opt/homebrew/bin:/usr/local/bin"
+
+command -v jq >/dev/null 2>&1 || { printf '  rexstage needs jq. Install it with: brew install jq\n'; sleep 3600; exit 1; }
+
+url="${1:-}"
+cfg="$HOME/.rexstage/config.json"
+[ -f "$cfg" ] || [ ! -f "$HOME/.rexweb/config.json" ] || cfg="$HOME/.rexweb/config.json"
+port="${REXSTAGE_PORT:-${REXWEB_PORT:-$(jq -r '.port // 18802' "$cfg" 2>/dev/null || echo 18802)}}"
+id="${REX_BLOCK:?rexstage-pane must run inside a Rex pane}"
+rex_bin="${REX_BIN_DIR:+$REX_BIN_DIR/rex}"
+[ -n "$rex_bin" ] && [ -x "$rex_bin" ] || rex_bin="$(jq -r '.rex_bin // empty' "$cfg" 2>/dev/null || true)"
+[ -n "$rex_bin" ] && [ -x "$rex_bin" ] || rex_bin="$(command -v rex 2>/dev/null || true)"
+
+session="${REX_SESSION:-}"
+if [ -z "$session" ] && [ -n "$rex_bin" ] && [ -x "$rex_bin" ]; then
+  session="$("$rex_bin" whoami --json 2>/dev/null | jq -r '.session_id // empty' 2>/dev/null || true)"
+fi
+: "${session:?rexstage-pane must run inside a Rex pane}"
+focus="${REXSTAGE_FOCUS:-${REXWEB_FOCUS:-false}}"
+self_script="${BASH_SOURCE[0]}"
+here="$(cd "$(dirname "$self_script")" && pwd -P)"
+self_sig="$(stat -f '%i:%m' "$self_script" 2>/dev/null || echo 0)"
+
+token() {
+  cat "$HOME/.rexstage/token" 2>/dev/null || cat "$HOME/.rexweb/token" 2>/dev/null || true
+}
+
+post() {
+  curl --noproxy '*' -s -m "${3:-3}" -X POST "http://127.0.0.1:$port$1" -H 'content-type: application/json' \
+    -H "x-rexstage-token: $(token)" -d "$2"
+}
+
+shown=""
+last_info=""
+status_msg=""
+status_until=0
+show() {
+  [ "$1" = "$shown" ] && return
+  shown="$1"
+  printf '\033[?25l\033[2J\033[H%s' "$1"
+}
+
+dim_line() {
+  printf '  \033[2m%s\033[0m\n' "$1"
+}
+
+render_info() {
+  local info_json="$1"
+  last_info="$info_json"
+  local screen
+  screen="$(jq -r --arg msg "$status_msg" '
+    def clean: tostring | gsub("[\\u0000-\\u001f\\u007f]"; "");
+    def badge:
+      if . == "markdown" then "MD"
+      elif . == "image" then "IMG"
+      elif . == "video" then "VID"
+      elif . == "audio" then "AUD"
+      elif . == "pdf" then "PDF"
+      elif . == "html" then "HTML"
+      else "WEB" end;
+    "\n  \u001b[1mRexStage Remote\u001b[0m \u001b[2m(\(.tab_count // 1) tabs)\u001b[0m\n" +
+    "  \u001b[2m──────────────────────────────\u001b[0m\n" +
+    ((.tabs // []) | map(
+      "  " + (if .active then "\u001b[32m●\u001b[0m" else "\u001b[2m○\u001b[0m" end) +
+      " \u001b[1m" + ((.index + 1) | tostring) + "\u001b[0m " +
+      "\u001b[2m[\(.kind | badge)]\u001b[0m " + (((.title // .target // "Tab") | clean) | .[0:24])
+    ) | join("\n")) +
+    "\n  \u001b[2m──────────────────────────────\u001b[0m\n" +
+    "  \u001b[32m⏎ Enter\u001b[0m 打开预览   \u001b[32m1-9\u001b[0m 切Tab并打开\n" +
+    (if $msg != "" then "  \u001b[33m" + ($msg | clean) + "\u001b[0m\n" else "" end) +
+    (if (.remote_url // "") != "" then
+      "\n  \u001b[2m链接（点按自动转发）:\u001b[0m\n  \u001b[36m" + (.remote_url | clean) + "\u001b[0m\n"
+    else "" end)
+  ' <<<"$info_json" 2>/dev/null || true)"
+  if [ -n "$screen" ]; then
+    show "$screen"
+  else
+    show "$(dim_line "rexstage · ${url:-blank}")"
+  fi
+}
+
+pick_remote_client() {
+  [ -n "$rex_bin" ] && [ -x "$rex_bin" ] || return 0
+  "$rex_bin" api call client.list '{}' 2>/dev/null | jq -r '
+    (.clients // [])
+    | map(select(.connection_state == "connected" and (.info.kind // "") == "app"))
+    | (map(select((.info.platform // "") == "ios" or (.principal.transport // "unix") != "unix")) | last) // empty
+    | .client_id // empty
+  ' 2>/dev/null || true
+}
+
+open_on_client() {
+  local target_url="$1"
+  [ -n "$target_url" ] || return
+  if [ -n "$rex_bin" ] && [ -x "$rex_bin" ]; then
+    local remote_cid rc=0 err=""
+    remote_cid="$(pick_remote_client)"
+    status_msg="正在转发到手机/远端打开…"
+    status_until=$((SECONDS + 6))
+    shown=""
+    [ -n "$last_info" ] && render_info "$last_info"
+    if [ -n "$remote_cid" ]; then
+      err="$("$rex_bin" open -C "$remote_cid" "$target_url" 2>&1 >/dev/null)" || rc=$?
+    else
+      err="$("$rex_bin" open "$target_url" 2>&1 >/dev/null)" || rc=$?
+    fi
+    if [ "$rc" -ne 0 ] || [ -n "$err" ]; then
+      if grep -qi "Remote Control" <<<"$err"; then
+        status_msg="请在 iPhone Rex: Settings → General 开启 Remote Control"
+      elif [ -n "$err" ]; then
+        status_msg="转发失败: ${err%%$'\n'*}"
+      else
+        status_msg="转发失败 (exit $rc)"
+      fi
+      status_until=$((SECONDS + 8))
+    else
+      status_msg="已发送至远端设备打开 ✓"
+      status_until=$((SECONDS + 4))
+    fi
+    shown=""
+    [ -n "$last_info" ] && render_info "$last_info"
+  fi
+}
+
+app_path() {
+  if [ -n "${REXSTAGE_APP:-}" ]; then echo "$REXSTAGE_APP"; return; fi
+  case "$here" in */RexStage.app/Contents/Resources) [ -d "${here%/Contents/Resources}" ] && { echo "${here%/Contents/Resources}"; return; } ;; esac
+  for a in "$HOME/Applications/RexStage.app" "/Applications/RexStage.app"; do
+    [ -d "$a" ] && { echo "$a"; return; }
+  done
+}
+
+ensure_app() {
+  post /health '{}' 1 | jq -e '.ok == true' >/dev/null 2>&1 && return 0
+  local app; app="$(app_path)"
+  [ -n "$app" ] || return 2
+  show "$(dim_line "rexstage · starting RexStage…")"
+  open -g "$app"
+  for _ in $(seq 1 50); do post /health '{}' 1 | jq -e '.ok == true' >/dev/null 2>&1 && return 0; sleep 0.1; done
+  show "$(dim_line "rexstage · RexStage didn't start. Run: rexstage doctor")"
+  return 1
+}
+
+register() {
+  local out
+  out="$(post /register "$(jq -nc --arg id "$id" --arg s "$session" --arg u "$url" --argjson f "$focus" \
+    '{id:$id, session:$s, url:$u, focus:$f}')")"
+  if jq -e '.id' >/dev/null 2>&1 <<<"$out"; then
+    render_info "$out"
+  else
+    show "$(dim_line "rexstage · couldn't register: $(jq -r '.error // "no answer"' <<<"$out" 2>/dev/null). Run: rexstage doctor")"
+  fi
+}
+
+connect() {
+  ensure_app
+  case $? in
+    0) register ;;
+    2) show "$(dim_line "rexstage · RexStage.app isn't installed. Close this pane, or run ./install.sh")"; missing=$((missing + 1)) ;;
+  esac
+}
+
+cleanup() {
+  trap - EXIT HUP INT TERM
+  post /close "$(jq -nc --arg id "$id" '{id:$id}')" 1 >/dev/null 2>&1 || true
+  exit 0
+}
+trap cleanup EXIT HUP INT TERM
+
+missing=0
+show "$(dim_line "rexstage · ${url:-blank}")"
+connect
+focus=false
+
+while [ "$missing" -lt 30 ]; do
+  # Self-exec seamlessly when install.sh updates rexstage-pane on disk
+  cur_sig="$(stat -f '%i:%m' "$self_script" 2>/dev/null || echo "$self_sig")"
+  if [ "$cur_sig" != "$self_sig" ] && [ -x "$self_script" ]; then
+    trap - EXIT HUP INT TERM
+    exec env REXSTAGE_FOCUS=false "$self_script" "$url" || true
+    trap cleanup EXIT HUP INT TERM
+    self_sig="$cur_sig"
+  fi
+
+  if [ -n "$status_msg" ] && [ "$SECONDS" -ge "$status_until" ]; then
+    status_msg=""
+  fi
+
+  key=""
+  if [ -t 0 ]; then
+    t0="$SECONDS"
+    if IFS= read -r -s -t 2 -n 1 key 2>/dev/null; then
+      case "$key" in
+        $'\033')
+          # Drain trailing ANSI/arrow escape sequence bytes so navigation keys are ignored safely.
+          IFS= read -r -s -t 0.05 -n 8 _ 2>/dev/null || true
+          ;;
+        ""|$'\n'|$'\r'|o|O)
+          rurl="$(jq -r '.remote_url // empty' <<<"$last_info" 2>/dev/null || true)"
+          open_on_client "$rurl"
+          ;;
+        [1-9])
+          post /tabs "$(jq -nc --arg id "$id" --argjson idx "$((key - 1))" '{id:$id, action:"select", index:$idx}')" 2 >/dev/null || true
+          info="$(post /info "$(jq -nc --arg id "$id" '{id:$id}')" 2)"
+          rurl="$(jq -r '.remote_url // empty' <<<"$info" 2>/dev/null || true)"
+          [ -n "$info" ] && render_info "$info"
+          open_on_client "$rurl"
+          ;;
+        r|R)
+          status_msg=""
+          shown=""
+          ;;
+      esac
+    else
+      # Non-timeout immediate failure on tty means EOF (pane closing) — exit cleanly instead of spinning.
+      if [ "$((SECONDS - t0))" -lt 1 ]; then
+        break
+      fi
+    fi
+  else
+    sleep 2
+  fi
+
+  info="$(post /info "$(jq -nc --arg id "$id" '{id:$id}')" 2)"
+  if cur="$(jq -er '.target // .url // empty' <<<"$info" 2>/dev/null)"; then
+    url="$cur"; missing=0
+    render_info "$info"
+  elif jq -e '.id' <<<"$info" >/dev/null 2>&1; then
+    missing=0
+    render_info "$info"
+  else
+    connect
+  fi
+done

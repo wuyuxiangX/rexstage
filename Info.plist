@@ -2,12 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>dev.coey.rexweb</string>
-  <key>CFBundleName</key><string>RexWeb</string>
-  <key>CFBundleExecutable</key><string>RexWeb</string>
+  <key>CFBundleIdentifier</key><string>dev.wuyuxiang.rexstage</string>
+  <key>CFBundleName</key><string>RexStage</string>
+  <key>CFBundleExecutable</key><string>RexStage</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.2.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>0.10.0</string>
+  <key>CFBundleVersion</key><string>11</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>CFBundleURLTypes</key>
@@ -24,6 +25,42 @@
       <key>CFBundleTypeRole</key><string>Viewer</string>
       <key>LSItemContentTypes</key><array><string>public.html</string><string>public.xhtml</string></array>
     </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Image</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.png</string>
+        <string>public.jpeg</string>
+        <string>org.webmproject.webp</string>
+        <string>com.compuserve.gif</string>
+        <string>public.svg-image</string>
+        <string>public.heic</string>
+        <string>public.bmp</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Video and Audio</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.mpeg-4</string>
+        <string>com.apple.quicktime-movie</string>
+        <string>public.mp3</string>
+        <string>public.mpeg-4-audio</string>
+        <string>com.microsoft.waveform-audio</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>PDF document</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSItemContentTypes</key><array><string>com.adobe.pdf</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Markdown document</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSItemContentTypes</key><array><string>net.daringfireball.markdown</string></array>
+    </dict>
   </array>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAppTransportSecurity</key>
@@ -32,7 +69,7 @@
     <key>NSAllowsArbitraryLoadsInWebContent</key><true/>
     <key>NSAllowsLocalNetworking</key><true/>
   </dict>
-  <key>NSCameraUsageDescription</key><string>Web pages in RexWeb can ask to use the camera.</string>
-  <key>NSMicrophoneUsageDescription</key><string>Web pages in RexWeb can ask to use the microphone.</string>
+  <key>NSCameraUsageDescription</key><string>Pages in RexStage can ask to use the camera.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Pages in RexStage can ask to use the microphone.</string>
 </dict>
 </plist>

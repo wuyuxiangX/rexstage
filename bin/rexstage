@@ -1,0 +1,1308 @@
+#!/bin/bash
+# rexstage: native WebKit multi-tab stage panes for Rex.
+set -eo pipefail
+PATH="$PATH:/usr/bin:/opt/homebrew/bin:/usr/local/bin"
+
+cfg="$HOME/.rexstage/config.json"
+[ -f "$cfg" ] || [ ! -f "$HOME/.rexweb/config.json" ] || cfg="$HOME/.rexweb/config.json"
+port="${REXSTAGE_PORT:-${REXWEB_PORT:-$(jq -r '.port // 18802' "$cfg" 2>/dev/null || echo 18802)}}"
+self="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P)"
+
+# ---------------------------------------------------------------- help text
+
+help_root() {
+  cat <<'EOF'
+Native WebKit multi-tab stage panes for Rex.
+
+Usage:
+  rexstage [command] [flags]
+
+Panes & Tabs:
+  open        Open a URL or local file (reuses the current Rex Tab's stage pane)
+  diff        Open a Before/After interactive split-diff view for two images
+  remote      Open Remote Stage Hub on your iPhone, iPad, or remote Mac
+  open-with   Show the Raycast-style native Open With chooser for a URL or file
+  tabs        List, switch, open, or close tabs inside a stage pane
+  ls, list    List stage panes
+  focus       Give a stage pane the keyboard
+  close       Close a stage pane
+
+Browse:
+  nav         Navigate the active tab to a URL or file and wait for it to load
+  back        Go back
+  forward     Go forward
+  reload      Reload the active tab
+  info        Print the active tab's kind, target, URL, title, and state
+
+Automation:
+  context     Print Stage context for coding agents (target, section, selection, optional screenshot)
+  snapshot    Print the page's interactive elements and text
+  click       Click an element
+  type        Type text into an element
+  press       Press a key
+  eval        Evaluate JavaScript and print the result
+  wait        Wait for an element, some text, or the page to load
+  screenshot  Save a PNG of the active tab
+
+Sign-in and links:
+  mode        Switch Cmd+Click mode: 'smart' (recommended), 'stage', or 'ask' (HUD)
+  route       Per-type Cmd+Click routing (html, images, video, audio, pdf, media, web)
+  cookies     Import cookies, such as a sign-in from Chrome
+  links       Open http/https links clicked in Rex in a stage pane
+  html-links  Route local .html files clicked in Rex to a stage pane
+
+Setup:
+  doctor      Check that rexstage is installed and can see Rex
+  skill       Print the guide for coding agents
+
+Options:
+  -h, --help     help for rexstage
+  -v, --version  print the version
+
+Every command that acts on a pane takes -b BLOCK, a pane's ID, ID suffix, or
+title. Without it, rexstage uses the stage pane you used most recently. Scripts
+and agents should pass the ID that "rexstage open" prints.
+
+Run "rexstage [command] --help" for more information about a command.
+EOF
+}
+
+help_cmd() {
+  case "$1" in
+    open) cat <<'EOF'
+Open a URL or local file in the current Rex Tab's stage pane.
+
+TARGET can be a full URL, a local file path (relative or absolute), a host such
+as example.com, a port such as 3000 for localhost:3000, or search words. Without
+TARGET, a new pane opens with the address bar focused.
+
+By default, open reuses the stage pane belonging to your current Rex Tab (adding
+a new tab or focusing an existing tab if the same target is already open). Pass
+--new-pane to force a second side-by-side stage pane.
+
+open prints the pane's block ID, then waits for the target to load. If it fails
+to load, open still prints the ID, writes the error to stderr, and exits 1.
+
+Examples:
+  rexstage open localhost:3000
+  rexstage open ./report.html
+  rexstage open ./ROADMAP.md
+  git diff --stat | rexstage open - --md
+  echo 'flowchart LR; A-->B' | rexstage open - --mermaid
+  rexstage open https://developers.cloudflare.com --split=below --ratio 40
+  rexstage open --tab github.com
+  rexstage open docs.rs --focus=false
+
+Usage:
+  rexstage open [TARGET | -] [flags]
+
+Options:
+      --split DIRECTION  place a new pane in DIRECTION from anchor (right, left, above, below) (default right)
+      --ratio PCT        give the new pane PCT percent of the split (default 50)
+  -b, --block BLOCK      split beside BLOCK (defaults to REX_BLOCK, then the focused pane)
+  -s, --session SESSION  open in SESSION (defaults to REX_SESSION or rex whoami)
+      --tab              open the pane in a new Rex tab instead of a split
+      --new-pane         always split a new stage pane instead of reusing a tab
+      --stdin            read content from stdin (same as passing "-")
+      --md               treat stdin content as Markdown (.md)
+      --html             treat stdin content as HTML (.html)
+      --mermaid          treat stdin content as Mermaid diagram (.mmd)
+      --focus=BOOL       focus the pane (default true)
+      --no-wait          print the ID without waiting for the page to load
+      --json             output the result as JSON
+EOF
+    ;;
+    doctor) cat <<'EOF'
+Check that rexstage is installed and working, and print what to fix.
+
+Each check prints "ok" or "FAIL". doctor exits 1 if any check fails.
+
+Usage:
+  rexstage doctor [flags]
+
+Options:
+      --json  output the checks as JSON
+EOF
+    ;;
+    skill) cat <<'EOF'
+Print the guide for coding agents that use rexstage.
+
+Usage:
+  rexstage skill
+EOF
+    ;;
+    ls|list) cat <<'EOF'
+List stage panes, most recently used first.
+
+Usage:
+  rexstage ls [flags]
+
+Options:
+      --json  output panes as JSON
+EOF
+    ;;
+    remote) cat <<'EOF'
+Open RexStage Remote Hub on your iPhone, iPad, or remote Mac via Rex's built-in
+encrypted localhost port forwarding (`rex open`).
+
+Remote Hub gives read-only access to all open Stage tabs (Markdown, Mermaid,
+KaTeX, Images + Elastic Diff, HTTP 206 Video, Audio, PDF, local HTML) and your
+rex-shelf background auto-captured Inbox. The control plane remains locked to
+127.0.0.1 and is never exposed.
+
+Examples:
+  rexstage remote                    # open on the current Rex client (e.g. iPhone)
+  rexstage remote -C iPhone          # push straight to your connected iPhone
+  rexstage remote --url-only         # print the forwarded localhost URL
+
+Usage:
+  rexstage remote [flags]
+
+Options:
+  -b, --block BLOCK     focus a specific stage pane initially
+  -C, --client CLIENT   target a specific connected Rex client (see `rex client ls`)
+      --url-only        print the Remote Hub URL without opening it
+      --json            output remote URL info as JSON
+EOF
+    ;;
+    tabs) cat <<'EOF'
+List or manage tabs inside a stage pane.
+
+Usage:
+  rexstage tabs [list] [-b BLOCK] [--json]
+  rexstage tabs select INDEX [-b BLOCK]      1-based tab index
+  rexstage tabs new [TARGET] [-b BLOCK]      open a new tab inside the pane
+  rexstage tabs close [INDEX] [-b BLOCK]     close INDEX (default: active tab)
+EOF
+    ;;
+    focus|close|back|forward|reload|info) cat <<EOF
+$(case "$1" in
+  focus) echo "Give a stage pane the keyboard, and show it if its tab isn't active." ;;
+  close) echo "Close a stage pane and the Rex pane that holds it." ;;
+  back) echo "Go back in a stage pane's history and wait for the page to load." ;;
+  forward) echo "Go forward in a stage pane's history and wait for the page to load." ;;
+  reload) echo "Reload a stage pane's active tab and wait for it to load." ;;
+  info) echo "Print a stage pane's kind, target, URL, title, and state." ;;
+esac)
+
+Usage:
+  rexstage $1 [flags]
+
+Options:
+  -b, --block BLOCK  act on BLOCK (defaults to the most recently used stage pane)
+      --json         output the result as JSON
+EOF
+    ;;
+    nav) cat <<'EOF'
+Navigate the active tab to TARGET and wait for it to load.
+
+Examples:
+  rexstage nav localhost:5173
+  rexstage nav ./report.html
+  rexstage nav -b docs https://developers.cloudflare.com/workers/
+
+Usage:
+  rexstage nav TARGET [flags]
+
+Options:
+  -b, --block BLOCK  act on BLOCK (defaults to the most recently used stage pane)
+      --json         output the result as JSON
+EOF
+    ;;
+    snapshot) cat <<'EOF'
+Print the active page's interactive elements and its text.
+
+Each element gets a reference such as e3, which click and type accept until
+the next snapshot. Links show where they go, and fields show their values.
+
+Examples:
+  rexstage snapshot
+  rexstage snapshot --json | jq -r .elements
+
+Usage:
+  rexstage snapshot [flags]
+
+Options:
+  -b, --block BLOCK  act on BLOCK (defaults to the most recently used stage pane)
+      --json         output the snapshot as JSON
+EOF
+    ;;
+    click) cat <<'EOF'
+Click an element with a real mouse click, then wait for any page load.
+
+TARGET is a reference from snapshot, such as e3 or @e3, or a CSS selector.
+
+Examples:
+  rexstage click e3
+  rexstage click 'button[type=submit]'
+
+Usage:
+  rexstage click TARGET [flags]
+
+Options:
+  -b, --block BLOCK  act on BLOCK (defaults to the most recently used stage pane)
+EOF
+    ;;
+    type) cat <<'EOF'
+Type text into an element.
+
+TARGET is a reference from snapshot, such as e3, or a CSS selector. Use - to
+type into the focused element.
+
+Examples:
+  rexstage type e2 'hello@example.com'
+  rexstage type --clear --submit 'input[name=q]' 'durable objects'
+
+Usage:
+  rexstage type TARGET TEXT [flags]
+
+Options:
+  -b, --block BLOCK  act on BLOCK (defaults to the most recently used stage pane)
+      --clear        replace the element's text instead of adding to it
+      --submit       submit the element's form afterward
+EOF
+    ;;
+    press) cat <<'EOF'
+Press a key in the active tab.
+
+KEY is one of enter, tab, escape, space, backspace, delete, up, down, left,
+right, home, end, pageup, or pagedown.
+
+Usage:
+  rexstage press KEY [flags]
+
+Options:
+  -b, --block BLOCK  act on BLOCK (defaults to the most recently used stage pane)
+EOF
+    ;;
+    eval) cat <<'EOF'
+Evaluate JavaScript in the active tab and print the result as JSON.
+
+JS can be an expression, which may use await, or statements that end with a
+return. Page Content Security Policy doesn't apply.
+
+Examples:
+  rexstage eval document.title
+  rexstage eval 'await fetch("/api/health").then(r => r.status)'
+  rexstage eval 'const n = document.links.length; return n'
+
+Usage:
+  rexstage eval JS [flags]
+
+Options:
+  -b, --block BLOCK  act on BLOCK (defaults to the most recently used stage pane)
+EOF
+    ;;
+    wait) cat <<'EOF'
+Wait for an element, some text, or the active tab to finish loading.
+
+Examples:
+  rexstage wait --selector '#app .ready'
+  rexstage wait --text 'Deployed' --timeout 60
+
+Usage:
+  rexstage wait [flags]
+
+Options:
+  -b, --block BLOCK       act on BLOCK (defaults to the most recently used stage pane)
+      --selector SELECTOR wait until SELECTOR matches an element
+      --text TEXT         wait until the page's text contains TEXT
+      --timeout SECONDS   give up after SECONDS (default 15)
+
+wait exits 1 if the page fails to load, or if SECONDS pass first.
+EOF
+    ;;
+    screenshot|shot) cat <<'EOF'
+Save a PNG of the active tab and print its path. PATH must end in .png. Without
+it, rexstage saves the PNG in a temporary directory.
+
+Usage:
+  rexstage screenshot [PATH] [flags]
+
+Options:
+  -b, --block BLOCK  act on BLOCK (defaults to the most recently used stage pane)
+EOF
+    ;;
+    cookies) cat <<'EOF'
+Import cookies into rexstage's WebKit profile, which every stage pane shares.
+
+Sites that sign in with a passkey or security key can't do that in rexstage: macOS
+only offers passkeys to browsers Apple has approved. Sign in with Chrome
+instead, then import the sign-in. The first import asks for the "Chrome Safe
+Storage" key in your Keychain, so someone must be at the screen to allow it.
+
+Commands:
+  import      Import cookies from your Chrome profile
+  set FILE    Import cookies from a JSON file of {name, value, domain, path, secure, expires}
+
+Examples:
+  rexstage cookies import --domain example.com --domain idp.example.com
+  rexstage cookies import --reload
+  rexstage cookies set cookies.json
+
+Usage:
+  rexstage cookies import [flags]
+  rexstage cookies set FILE
+
+Options:
+      --domain DOMAIN   import only cookies for DOMAIN and its subdomains (repeatable; default all)
+      --profile NAME    read Chrome profile NAME, such as "Profile 1" (default the most recently used)
+      --reload          reload every stage pane afterward
+EOF
+    ;;
+    links) cat <<'EOF'
+Open http/https links you click in Rex in a stage pane beside the pane you
+clicked in, and every other link in your usual browser.
+
+"links on" makes RexStage your default browser. macOS asks you to confirm the
+change, so someone must be at the screen. "links off" restores your previous
+default browser.
+
+Commands:
+  on          Route links clicked in Rex to stage panes
+  off         Make your previous browser the default again
+  status      Print the default browser and where other links go
+
+Usage:
+  rexstage links on|off|status
+
+Set "links": "tab" in ~/.rexstage/config.json to open them in a new Rex tab
+instead, and "fallback_browser" to a bundle ID, such as "com.apple.Safari".
+EOF
+    ;;
+    html-links) cat <<'EOF'
+Route local .html files clicked in Rex to a stage pane while keeping Finder and
+other apps opening them in your usual browser.
+
+Commands:
+  on          Route .html files clicked in Rex to stage panes
+  off         Restore your previous default HTML handler
+  status      Print the default HTML handler and fallback app
+
+Usage:
+  rexstage html-links on|off|status
+EOF
+    ;;
+    mode) cat <<'EOF'
+Control what happens when you Cmd+Click a routed link/file inside Rex.
+
+Modes:
+  smart       (default) Local files & localhost -> RexStage; public web -> default browser; Shift/Option -> Open With HUD
+  stage       Always open directly in the current Rex Tab's right-side Stage pane (Shift/Option pops HUD)
+  ask         Always pop the cursor-anchored Raycast-style Open With chooser
+  status      Print the current open_mode
+
+Usage:
+  rexstage mode [smart|stage|ask|status]
+EOF
+    ;;
+    route) cat <<'EOF'
+Configure which file/link types route Cmd+Clicks from Rex to RexStage.
+Clicks from Finder or other apps are transparently forwarded to your original
+default app (Preview, QuickTime, default browser, etc.).
+
+Groups:
+  html        .html / .xhtml
+  images      .png / .jpg / .webp / .gif / .svg / .heic / .bmp
+  video       .mp4 / .mov / .webm
+  audio       .mp3 / .m4a / .wav
+  pdf         .pdf
+  md          .md / .markdown (optional; Finder keeps your original editor)
+  media       images + video + audio + pdf
+  web         http / https (same as "rexstage links")
+
+Usage:
+  rexstage route [status] [--json]
+  rexstage route GROUP on|off
+EOF
+    ;;
+    open-with) cat <<'EOF'
+Pop up the native Raycast-style Open With chooser for TARGET.
+
+Usage:
+  rexstage open-with TARGET [-s SESSION] [-b BLOCK]
+EOF
+    ;;
+    diff|compare) cat <<'EOF'
+Open an interactive Before/After split-slider comparison of two local images.
+
+Press D inside the viewer to cycle Split / Before / Latest, B to blink-toggle,
+0 to fit, 1 for 100%, and C to toggle backdrop.
+
+Usage:
+  rexstage diff BEFORE_IMG AFTER_IMG [-b BLOCK] [-s SESSION] [--focus=BOOL] [--json]
+EOF
+    ;;
+    context) cat <<'EOF'
+Print structured context about what is currently shown in a stage pane (target,
+title, active Markdown heading, selection, video timecode, image dimensions,
+and optional screenshot path) — ready to hand off to a coding agent.
+
+Usage:
+  rexstage context [-b BLOCK] [--screenshot] [--json]
+EOF
+    ;;
+    *) help_root ;;
+  esac
+}
+
+# ---------------------------------------------------------------- helpers
+
+die() { echo "Error: $*" >&2; exit 1; }
+
+token() {
+  cat "$HOME/.rexstage/token" 2>/dev/null || cat "$HOME/.rexweb/token" 2>/dev/null || true
+}
+
+rex_bin() {
+  local c
+  for c in "${REX_BIN_DIR:+$REX_BIN_DIR/rex}" "$(command -v rex 2>/dev/null || true)" "$(jq -r '.rex_bin // empty' "$cfg" 2>/dev/null || true)"; do
+    if [ -n "$c" ] && [ -x "$c" ]; then
+      printf '%s\n' "$c"
+      return 0
+    fi
+  done
+  return 0
+}
+
+current_session() {
+  local rb
+  rb="$(rex_bin)"
+  [ -n "$rb" ] || return 0
+  "$rb" whoami --json 2>/dev/null | jq -r '.session_id // empty' 2>/dev/null || true
+}
+
+resolve_target() {
+  local raw="$1"
+  case "$raw" in
+    ""|*://*|about:*|data:*) printf '%s' "$raw"; return ;;
+  esac
+  local path="$raw" frag=""
+  if [ ! -e "$raw" ]; then
+    case "$raw" in
+      *#*) path="${raw%%#*}"; frag="#${raw#*#}" ;;
+    esac
+  fi
+  if [ -e "$path" ]; then
+    local d f
+    d="$(cd -- "$(dirname -- "$path")" 2>/dev/null && pwd -P)" || { printf '%s' "$raw"; return; }
+    f="$(basename -- "$path")"
+    if [ "$d" = "/" ]; then printf '/%s%s' "$f" "$frag"; else printf '%s/%s%s' "$d" "$f" "$frag"; fi
+    return
+  fi
+  printf '%s' "$raw"
+}
+
+raw() {
+  local body="${2:-}"
+  [ -n "$body" ] || body='{}'
+  curl --noproxy '*' -s -m "${3:-1}" -X POST "http://127.0.0.1:$port$1" -H 'content-type: application/json' \
+    -H "x-rexstage-token: $(token)" -d "$body"
+}
+
+health_ok() {
+  local h
+  h="$(raw /health '{}' 1 2>/dev/null)" || return 1
+  jq -e '.ok == true' >/dev/null 2>&1 <<<"$h"
+}
+
+app_path() {
+  local a
+  for a in "${self%/Contents/Resources}" "$HOME/Applications/RexStage.app" "/Applications/RexStage.app"; do
+    case "$a" in *.app) [ -d "$a" ] && { printf '%s\n' "$a"; return 0; } ;; esac
+  done
+  return 0
+}
+
+start_app() {
+  health_ok && return 0
+  local app
+  app="$(app_path)"
+  [ -n "$app" ] || return 2
+  open -g "$app"
+  for _ in $(seq 1 50); do health_ok && return 0; sleep 0.1; done
+  return 1
+}
+
+ensure_app() {
+  local rc=0
+  start_app || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    2) die "RexStage.app isn't installed. Run ./install.sh in the rexstage repo." ;;
+    *) die "RexStage.app didn't start. Run \"rexstage doctor\"." ;;
+  esac
+}
+
+api() {
+  local path="$1" body="${2:-}" timeout="${3:-30}" out code
+  [ -n "$body" ] || body='{}'
+  out="$(curl --noproxy '*' -s -m "$timeout" -w '\n%{http_code}' -X POST "http://127.0.0.1:$port$path" \
+    -H 'content-type: application/json' -H "x-rexstage-token: $(token)" -d "$body")" ||
+    die "rexstage isn't running. Open a pane with \"rexstage open\" to start it, or run \"rexstage doctor\"."
+  code="${out##*$'\n'}"; out="${out%$'\n'*}"
+  if [ "$code" -ge 400 ] 2>/dev/null; then die "$(jq -r '.error // .' <<<"$out" 2>/dev/null || echo "$out")"; fi
+  printf '%s\n' "$out"
+}
+
+wait_loaded() {
+  local id="$1" out code
+  out="$(curl --noproxy '*' -s -m 35 -w '\n%{http_code}' -X POST "http://127.0.0.1:$port/loaded" \
+    -H 'content-type: application/json' -H "x-rexstage-token: $(token)" \
+    -d "$(jq -nc --arg id "$id" '{id:$id, timeout:30}')")" || out=$'{}\n000'
+  code="${out##*$'\n'}"; out="${out%$'\n'*}"
+  if [ "$code" -ge 400 ] 2>/dev/null || [ "$code" = 000 ]; then
+    jq -r '.error // "no answer"' <<<"$out" 2>/dev/null || echo "no answer"
+  fi
+}
+
+pane_bin() {
+  local c
+  for c in "$self/rexstage-pane" "$HOME/Applications/RexStage.app/Contents/Resources/rexstage-pane"; do
+    [ -x "$c" ] && { printf '%s\n' "$c"; return 0; }
+  done
+  die "rexstage-pane not found. Reinstall rexstage."
+}
+
+parse_tab_index() {
+  local raw_idx="$1"
+  [[ "$raw_idx" =~ ^[1-9][0-9]*$ ]] || die "invalid tab index \"$raw_idx\" (expected a 1-based positive integer)"
+  printf '%d\n' "$((10#$raw_idx - 1))"
+}
+
+# Parse the shared flags: -b BLOCK, --json, -h. Everything else lands in $rest.
+block="" json=0 rest=()
+parse() {
+  rest=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -b|--block) [ $# -ge 2 ] || die "flag needs an argument: $1"; block="$2"; shift 2 ;;
+      --block=*) block="${1#*=}"; shift ;;
+      --json) json=1; shift ;;
+      -h|--help) help_cmd "$cmd"; exit 0 ;;
+      *) rest+=("$1"); shift ;;
+    esac
+  done
+}
+
+target() { jq -nc --arg id "$block" '{id:$id}'; }
+
+need() { [ "$1" -ge 2 ] || die "flag needs an argument: $2"; }
+
+pane_line() {
+  jq -r '"\(.id | .[-6:])  \(if .visible then "●" elif .occluded then "◐" else "○" end)  [\(.kind // "web")]  \((.title // "") | .[0:44])  \((.target // .url) | if length > 84 then .[0:83] + "…" else . end)"'
+}
+
+print_info() { if [ "$json" = 1 ]; then jq .; else pane_line; fi; }
+
+toggle_links_route() {
+  local name="$1" set_ep="$2" status_ep="$3" on_msg="$4" off_msg="$5" status_on="$6" status_off="$7" sub="${8:-status}"
+  case "$sub" in
+    -h|--help|help) help_cmd "$name"; exit 0 ;;
+  esac
+  ensure_app
+  case "$sub" in
+    on|off)
+      local out
+      out="$(api "$set_ep" "$(jq -nc --argjson on "$([ "$sub" = on ] && echo true || echo false)" '{on:$on}')" 120)"
+      if [ "$sub" = on ]; then jq -r "$on_msg" <<<"$out"; else jq -r "$off_msg" <<<"$out"; fi
+      ;;
+    status)
+      api "$status_ep" '{}' | jq -r "if .on then $status_on else $status_off end"
+      ;;
+    *) die "unknown $name command \"$sub\". Run \"rexstage $name --help\"." ;;
+  esac
+}
+
+# ---------------------------------------------------------------- commands
+
+cmd="${1:-help}"; shift || true
+
+case "$cmd" in
+  help|-h|--help)
+    if [ $# -gt 0 ]; then help_cmd "$1"; else help_root; fi ;;
+
+  -v|--version|version)
+    app="$(app_path)"
+    plist="${app:+$app/Contents/Info.plist}"
+    echo "rexstage $([ -n "$plist" ] && /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist" 2>/dev/null || echo unknown)"
+    ;;
+
+  skill)
+    for g in "$self/AGENTS.md" "$self/../AGENTS.md"; do [ -f "$g" ] && { cat "$g"; exit 0; }; done
+    die "AGENTS.md not found. Reinstall rexstage."
+    ;;
+
+  doctor)
+    parse "$@"
+    checks=() failed=0
+    check() {
+      local ok="$1" name="$2" detail="$3"
+      [ "$ok" = 1 ] || failed=1
+      checks+=("$(jq -nc --argjson ok "$([ "$ok" = 1 ] && echo true || echo false)" --arg n "$name" --arg d "$detail" '{ok:$ok, check:$n, detail:$d}')")
+      [ "$json" = 1 ] || printf '%-5s %-14s %s\n' "$([ "$ok" = 1 ] && echo ok || echo FAIL)" "$name" "$detail"
+    }
+    if command -v rexstage >/dev/null 2>&1; then check 1 path "rexstage is $(command -v rexstage)"
+    else check 0 path "rexstage isn't on PATH. Add: export PATH=\"\$HOME/.local/bin:\$PATH\""; fi
+    rb="$(rex_bin)"
+    if [ -n "$rb" ] && rv="$("$rb" version 2>/dev/null)"; then check 1 rex "${rv%%$'\n'*}"
+    else check 0 rex "the rex command doesn't work. Install Rex: https://www.superlogical.com/rex/docs/installation"; fi
+    app="$(app_path)"
+    if [ -n "$app" ]; then check 1 app "$app"; else check 0 app "RexStage.app isn't installed. Run ./install.sh in the rexstage repo"; fi
+    rex_cfg_file="${REX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/rex/init.lua}"
+    rex_cfg_dir="$(dirname "$rex_cfg_file")"
+    if [ -f "$rex_cfg_dir/rexstage/init.lua" ] && grep -Eqs "require[[:space:]]*\(?[\"']rexstage" "$rex_cfg_file"; then
+      check 1 lua "Shift-Cmd-B and the palette actions are set up"
+    else check 0 lua "the rexstage Lua module isn't set up. Run ./install.sh in the rexstage repo"; fi
+    if [ -f "$cfg" ] && ! jq -e 'type == "object"' "$cfg" >/dev/null 2>&1; then check 0 config "$cfg isn't a valid JSON object"; fi
+    if [ -n "$app" ] && start_app; then
+      h="$(raw /health '{}' 2 || true)"
+      check 1 running "RexStage $(jq -r .version <<<"$h") on 127.0.0.1:$port, $(jq -r .panels <<<"$h") panes"
+      if [ "$(jq -r '.rex_version // empty' <<<"$h")" != "" ]; then check 1 app-rex "RexStage runs $(jq -r .rex_bin <<<"$h")"
+      else check 0 app-rex "RexStage can't run $(jq -r .rex_bin <<<"$h"). Set \"rex_bin\" in $cfg to the output of: command -v rex"; fi
+      if [ "$(jq -r '.rex_windows // 0' <<<"$h")" -gt 0 ]; then check 1 window "RexStage sees $(jq -r .rex_windows <<<"$h") Rex window(s)"
+      else check 0 window "RexStage sees no Rex window. Open Rex on this screen; stage panes only show while their Rex window is visible"; fi
+      ce="$(jq -r '.config_error // empty' <<<"$h")"; [ -n "$ce" ] && check 0 config "$ce"
+      list_out="$(raw /list '{}' 2 || true)"
+      if [ -n "$(token)" ] && jq -e '.panels' >/dev/null 2>&1 <<<"$list_out"; then check 1 token "the CLI can talk to RexStage"
+      else check 0 token "RexStage refused the CLI's token. Restart it: pkill -x RexStage"; fi
+    else check 0 running "RexStage isn't answering on 127.0.0.1:$port. Run: pkill -x RexStage, then rexstage doctor"; fi
+    if [ "$json" = 1 ]; then printf '%s\n' "${checks[@]}" | jq -s --argjson f "$failed" '{ok: ($f == 0), checks: .}'; fi
+    exit "$failed"
+    ;;
+
+  open|new)
+    cmd=open
+    url="" split="right" ratio="" anchor="${REX_BLOCK:-}" session="${REX_SESSION:-}" tab=0 new_pane=0 focus=true wait=1 use_stdin=0 stdin_ext=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --split) need $# "$1"; split="$2"; shift 2 ;;
+        --split=*) split="${1#*=}"; shift ;;
+        --ratio) need $# "$1"; ratio="$2"; shift 2 ;;
+        --ratio=*) ratio="${1#*=}"; shift ;;
+        -b|--block) need $# "$1"; anchor="$2"; shift 2 ;;
+        -s|--session) need $# "$1"; session="$2"; shift 2 ;;
+        --tab) tab=1; shift ;;
+        --new-pane) new_pane=1; shift ;;
+        --stdin) use_stdin=1; shift ;;
+        --md|--markdown) stdin_ext="md"; shift ;;
+        --html) stdin_ext="html"; shift ;;
+        --mermaid|--mmd) stdin_ext="mmd"; shift ;;
+        --txt) stdin_ext="txt"; shift ;;
+        --focus) if [ "${2:-}" = true ] || [ "${2:-}" = false ]; then focus="$2"; shift 2; else focus=true; shift; fi ;;
+        --focus=*) focus="${1#*=}"; shift ;;
+        --no-focus) focus=false; shift ;;
+        --no-wait) wait=0; shift ;;
+        --json) json=1; shift ;;
+        -h|--help) help_cmd open; exit 0 ;;
+        -) use_stdin=1; shift ;;
+        --) shift; [ $# -gt 0 ] && { url="$1"; shift; }; break ;;
+        -*) die "unknown flag: $1" ;;
+        *) url="$1"; shift ;;
+      esac
+    done
+    if [ "$use_stdin" = 1 ]; then
+      tmp_dir="$HOME/.rexstage/tmp"
+      mkdir -p "$tmp_dir"
+      find "$tmp_dir" -type f -name 'pipe-*' -mtime +1 -delete 2>/dev/null || true
+      raw_tmp="$tmp_dir/pipe-$(date +%Y%m%d-%H%M%S)-$$.raw"
+      cat > "$raw_tmp"
+      if [ -z "$stdin_ext" ]; then
+        first_nonempty="$(awk 'NF { sub(/^[ \t]+/, ""); print; exit }' "$raw_tmp" | tr '[:upper:]' '[:lower:]')"
+        case "$first_nonempty" in
+          '<!doctype'*|'<html'*|'<svg'*) stdin_ext="html" ;;
+          'graph '*|'flowchart '*|'sequencediagram'*|'classdiagram'*|'statediagram'*|'erdiagram'*|'xychart-beta'*) stdin_ext="mmd" ;;
+          *) stdin_ext="md" ;;
+        esac
+      fi
+      url="${raw_tmp%.raw}.$stdin_ext"
+      mv "$raw_tmp" "$url"
+    fi
+    [ -n "$url" ] && url="$(resolve_target "$url")"
+    case "$split" in right|left|above|below) ;; *) die "invalid --split \"$split\": use right, left, above, or below" ;; esac
+    case "$focus" in true|false) ;; *) die "invalid --focus \"$focus\": use true or false" ;; esac
+    if [ -n "$ratio" ]; then
+      [[ "$ratio" =~ ^[0-9]+$ ]] && [ "$((10#$ratio))" -ge 1 ] && [ "$((10#$ratio))" -le 99 ] ||
+        die "invalid --ratio \"$ratio\": use a percent from 1 to 99"
+    fi
+    rb="$(rex_bin)"
+    [ -n "$rb" ] || die "the rex command isn't on PATH. Install Rex, or run this from a Rex pane."
+    [ -n "$session" ] || session="$(current_session)"
+    # If invoked from inside a floating layer (e.g. Yazi / Lazygit / rex-shelf), re-anchor to the underlying tiled pane.
+    if [ -n "$session" ] && [ -n "$anchor" ] && [ "$tab" = 0 ]; then
+      tiled_anchor="$("$rb" api call session.view "$(jq -nc --arg s "$session" '{session_id:$s}')" 2>/dev/null | jq -r --arg b "$anchor" '
+        .windows[] | select(any(.layers[].blocks[]; .block_id == $b)) |
+        if any(.layers[] | select(.kind == "tiled") | .blocks[]; .block_id == $b) then $b
+        else (.layers[] | select(.kind == "tiled") | .blocks[0].block_id) // $b
+        end
+      ' 2>/dev/null | head -1 || true)"
+      [ -n "$tiled_anchor" ] && anchor="$tiled_anchor"
+    fi
+
+    # Smart reuse: if this Rex Tab already has a stage pane, add/focus a tab inside it instead of spawning another split.
+    if [ "$tab" = 0 ] && [ "$new_pane" = 0 ] && [ -n "$url" ] && health_ok; then
+      smart="$(raw /smart-open "$(jq -nc --arg u "$url" --arg s "$session" --arg b "$anchor" --argjson f "$focus" \
+        '{url:$u, session:$s, block:$b, focus:$f}')" 10 2>/dev/null || true)"
+      if jq -e '.reused == true' >/dev/null 2>&1 <<<"$smart"; then
+        id="$(jq -r .id <<<"$smart")"
+        err=""
+        [ "$wait" = 1 ] && err="$(wait_loaded "$id")"
+        info="$(raw /info "$(jq -nc --arg id "$id" '{id:$id}')" 5 2>/dev/null || echo "$smart")"
+        if [ "$json" = 1 ]; then jq . <<<"$info"; else echo "$id"; fi
+        [ -z "$err" ] || die "the target didn't load: $err"
+        exit 0
+      fi
+    fi
+
+    pb="$(pane_bin)"
+    opts=(--shell=none --label stage --json --focus="$focus")
+    [ -n "$session" ] && opts+=(-s "$session")
+    if [ "$tab" = 1 ]; then
+      res="$("$rb" run "${opts[@]}" -- env REXSTAGE_FOCUS="$focus" "$pb" "$url" 2>&1)" || die "Rex didn't open a tab: $res"
+    else
+      opts+=(--split="$split")
+      [ -n "$ratio" ] && opts+=(--ratio "$ratio")
+      [ -n "$anchor" ] && opts+=(-b "$anchor")
+      res="$("$rb" split "${opts[@]}" -- env REXSTAGE_FOCUS="$focus" "$pb" "$url" 2>&1)" || die "Rex didn't open a split: $res"
+    fi
+    id="$(jq -r '.block_ids[0] // empty' <<<"$res" 2>/dev/null)"
+    [ -n "$id" ] || die "Rex didn't open a pane: $res"
+    target_id="$(jq -nc --arg id "$id" '{id:$id}')"
+    registered=0
+    info=""
+    for _ in $(seq 1 100); do
+      info="$(raw /info "$target_id" 2 2>/dev/null || true)"
+      if jq -e --arg id "$id" '.id == $id' >/dev/null 2>&1 <<<"$info"; then registered=1; break; fi
+      sleep 0.1
+    done
+    if [ "$registered" = 0 ]; then
+      echo "$id"
+      die "opened pane $id, but RexStage didn't pick it up. Run \"rexstage doctor\"."
+    fi
+    err=""
+    [ "$wait" = 1 ] && err="$(wait_loaded "$id")"
+    for _ in $(seq 1 30); do
+      info="$(raw /info "$target_id" 2 2>/dev/null || true)"
+      [ "$(jq -r .visible <<<"$info" 2>/dev/null)" = true ] && break
+      sleep 0.1
+    done
+    if [ "$json" = 1 ]; then jq . <<<"$info"; else echo "$id"; fi
+    if [ "$(jq -r .visible <<<"$info" 2>/dev/null)" != true ]; then
+      echo "Warning: Rex isn't showing pane $id yet. Is its Rex window open on this screen? Run \"rexstage doctor\" if it doesn't appear." >&2
+    fi
+    [ -z "$err" ] || die "the target didn't load: $err"
+    exit 0
+    ;;
+
+  tabs)
+    parse "$@"
+    sub="${rest[0]:-list}"
+    case "$sub" in
+      list)
+        out="$(api /tabs "$(target)")"
+        ;;
+      select)
+        [ ${#rest[@]} -ge 2 ] || die "tabs select needs a 1-based INDEX. Run \"rexstage tabs --help\"."
+        idx="$(parse_tab_index "${rest[1]}")"
+        out="$(api /tabs "$(jq -nc --arg id "$block" --argjson i "$idx" '{id:$id, action:"select", index:$i}')")"
+        ;;
+      new)
+        url="${rest[1]:-}"
+        [ -n "$url" ] && url="$(resolve_target "$url")"
+        out="$(api /tabs "$(jq -nc --arg id "$block" --arg u "$url" '{id:$id, action:"new", url:$u}')")"
+        ;;
+      close)
+        if [ ${#rest[@]} -ge 2 ]; then
+          idx="$(parse_tab_index "${rest[1]}")"
+          out="$(api /tabs "$(jq -nc --arg id "$block" --argjson i "$idx" '{id:$id, action:"close", index:$i}')")"
+        else
+          out="$(api /tabs "$(jq -nc --arg id "$block" '{id:$id, action:"close"}')")"
+        fi
+        ;;
+      *) die "unknown tabs subcommand \"$sub\". Run \"rexstage tabs --help\"." ;;
+    esac
+    if [ "$json" = 1 ]; then
+      jq . <<<"$out"
+    elif jq -e '.closed' >/dev/null 2>&1 <<<"$out"; then
+      jq -r '.closed' <<<"$out"
+    else
+      jq -r '.tabs[] | "\(.index + 1)  \(if .active then "●" else "○" end)  [\(.kind // "web")]  \(.title[0:44])  \(.target // .url)"' <<<"$out"
+    fi
+    ;;
+
+  ls|list)
+    parse "$@"
+    out="$(api /list)"
+    if [ "$json" = 1 ]; then
+      jq . <<<"$out"
+    else
+      jq -r '.panels[] | "\(.id | .[-6:])  \(if .visible then "●" elif .occluded then "◐" else "○" end)  [\(.kind // "web")]  \((.title // "") | .[0:44])  \((.target // .url) | if length > 84 then .[0:83] + "…" else . end)"' <<<"$out"
+    fi
+    ;;
+
+  info|focus|back|forward|reload)
+    parse "$@"
+    api "/$cmd" "$(target)" 60 | print_info
+    ;;
+
+  close)
+    parse "$@"
+    info_json="$(api /info "$(target)")"
+    id="$(jq -r .id <<<"$info_json")"
+    sid="$(jq -r '.session // empty' <<<"$info_json")"
+    rb="$(rex_bin)"
+    if [ -n "$rb" ] && [ -n "$sid" ]; then
+      "$rb" block close -s "$sid" "$id" >/dev/null 2>&1 || api /close "$(jq -nc --arg id "$id" '{id:$id}')" >/dev/null
+    elif [ -n "$rb" ]; then
+      "$rb" block close "$id" >/dev/null 2>&1 || api /close "$(jq -nc --arg id "$id" '{id:$id}')" >/dev/null
+    else
+      api /close "$(jq -nc --arg id "$id" '{id:$id}')" >/dev/null
+    fi
+    [ "$json" = 1 ] && jq -nc --arg id "$id" '{closed:$id}' || echo "$id"
+    ;;
+
+  nav|go)
+    cmd=nav; parse "$@"
+    [ ${#rest[@]} -ge 1 ] || die "nav needs a TARGET. Run \"rexstage nav --help\"."
+    u="$(resolve_target "${rest[0]}")"
+    api /nav "$(jq -nc --arg id "$block" --arg u "$u" '{id:$id, url:$u}')" 60 | print_info
+    ;;
+
+  snapshot|snap)
+    cmd=snapshot; parse "$@"
+    out="$(api /snapshot "$(target)")"
+    if [ "$json" = 1 ]; then jq . <<<"$out"
+    else jq -r '"\(.title)\n\(.url)\n\nElements:\n\(.elements)\n\nText:\n\(.text)"' <<<"$out"; fi
+    ;;
+
+  click)
+    parse "$@"
+    [ ${#rest[@]} -ge 1 ] || die "click needs a TARGET. Run \"rexstage click --help\"."
+    api /click "$(jq -nc --arg id "$block" --arg t "${rest[0]}" '{id:$id, target:$t}')" | print_info
+    ;;
+
+  type|fill)
+    cmd="type"; parse "$@"
+    clear=false submit=false words=()
+    for a in "${rest[@]}"; do
+      case "$a" in --clear) clear=true ;; --submit) submit=true ;; *) words+=("$a") ;; esac
+    done
+    [ ${#words[@]} -ge 2 ] || die "type needs a TARGET and TEXT. Run \"rexstage type --help\"."
+    t="${words[0]}"; [ "$t" = "-" ] && t=""
+    api /type "$(jq -nc --arg id "$block" --arg t "$t" --arg x "${words[1]}" --argjson c "$clear" --argjson s "$submit" \
+      '{id:$id, target:$t, text:$x, clear:$c, submit:$s}')" | print_info
+    ;;
+
+  press|key)
+    cmd=press; parse "$@"
+    [ ${#rest[@]} -ge 1 ] || die "press needs a KEY. Run \"rexstage press --help\"."
+    api /press "$(jq -nc --arg id "$block" --arg k "${rest[0]}" '{id:$id, key:$k}')" >/dev/null
+    ;;
+
+  eval|js)
+    cmd="eval"; parse "$@"
+    [ ${#rest[@]} -ge 1 ] || die "eval needs JS. Run \"rexstage eval --help\"."
+    api /eval "$(jq -nc --arg id "$block" --arg j "${rest[*]}" '{id:$id, js:$j}')" 60 | jq '.value'
+    ;;
+
+  wait)
+    parse "$@"
+    sel="" text="" timeout=15
+    set -- ${rest[@]+"${rest[@]}"}
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --selector) need $# "$1"; sel="$2"; shift 2 ;;
+        --text) need $# "$1"; text="$2"; shift 2 ;;
+        --timeout) need $# "$1"; timeout="$2"; shift 2 ;;
+        *) die "unknown argument: $1" ;;
+      esac
+    done
+    [[ "$timeout" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "invalid --timeout \"$timeout\": use a number of seconds"
+    curl_max="$(awk -v t="$timeout" 'BEGIN { printf "%d", int(t) + 5 }')"
+    api /wait "$(jq -nc --arg id "$block" --arg s "$sel" --arg t "$text" --argjson to "$timeout" \
+      '{id:$id, selector:$s, text:$t, timeout:$to}')" "$curl_max" | print_info
+    ;;
+
+  screenshot|shot)
+    cmd=screenshot; parse "$@"
+    body="$(target)"
+    if [ ${#rest[@]} -ge 1 ]; then
+      dir="$(cd -- "$(dirname -- "${rest[0]}")" && pwd -P)" || die "no such directory: $(dirname -- "${rest[0]}")"
+      body="$(jq -nc --arg id "$block" --arg p "$dir/$(basename -- "${rest[0]}")" '{id:$id, path:$p}')"
+    fi
+    api /shot "$body" | jq -r .path
+    ;;
+
+  context)
+    parse "$@"
+    want_shot=false
+    for a in "${rest[@]}"; do
+      case "$a" in --screenshot|--shot) want_shot=true ;; *) die "unknown argument: $a" ;; esac
+    done
+    out="$(api /context "$(jq -nc --arg id "$block" --argjson s "$want_shot" '{id:$id, screenshot:$s}')" 30)"
+    if [ "$json" = 1 ]; then jq . <<<"$out"; else jq -r '.markdown' <<<"$out"; fi
+    ;;
+
+  diff|compare)
+    cmd=diff
+    anchor="${REX_BLOCK:-}" session="${REX_SESSION:-}" focus=true json=0 files=()
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -b|--block) need $# "$1"; anchor="$2"; shift 2 ;;
+        -s|--session) need $# "$1"; session="$2"; shift 2 ;;
+        --focus) if [ "${2:-}" = true ] || [ "${2:-}" = false ]; then focus="$2"; shift 2; else focus=true; shift; fi ;;
+        --focus=*) focus="${1#*=}"; shift ;;
+        --no-focus) focus=false; shift ;;
+        --json) json=1; shift ;;
+        -h|--help) help_cmd diff; exit 0 ;;
+        -*) die "unknown flag: $1" ;;
+        *) files+=("$1"); shift ;;
+      esac
+    done
+    case "$focus" in true|false) ;; *) die "invalid --focus \"$focus\": use true or false" ;; esac
+    [ ${#files[@]} -eq 2 ] || die "diff needs BEFORE and AFTER image paths. Run \"rexstage diff --help\"."
+    before="$(resolve_target "${files[0]}")"
+    after="$(resolve_target "${files[1]}")"
+    [ -f "$before" ] || die "before image not found: $before"
+    [ -f "$after" ] || die "after image not found: $after"
+    [ -n "$session" ] || session="$(current_session)"
+    ensure_app
+    out="$(api /compare "$(jq -nc --arg b "$before" --arg a "$after" --arg s "$session" --arg blk "$anchor" --argjson f "$focus" \
+      '{before:$b, after:$a, session:$s, block:$blk, focus:$f}')" 30)"
+    if jq -e '.reused == false' >/dev/null 2>&1 <<<"$out"; then
+      id="$("$0" open --no-wait --focus="$focus" ${session:+-s "$session"} ${anchor:+-b "$anchor"})"
+      out="$(api /compare "$(jq -nc --arg id "$id" --arg b "$before" --arg a "$after" '{id:$id, before:$b, after:$a}')" 30)"
+    fi
+    if [ "$json" = 1 ]; then jq . <<<"$out"; else jq -r '.id' <<<"$out"; fi
+    ;;
+
+  cookies)
+    sub="${1:-}"; shift || true
+    case "$sub" in
+      import)
+        domains=() profile="" reload=false
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            --domain) need $# "$1"; domains+=("$2"); shift 2 ;;
+            --domain=*) domains+=("${1#*=}"); shift ;;
+            --profile) need $# "$1"; profile="$2"; shift 2 ;;
+            --reload) reload=true; shift ;;
+            --json) json=1; shift ;;
+            -h|--help) help_cmd cookies; exit 0 ;;
+            *) die "unknown argument: $1" ;;
+          esac
+        done
+        ensure_app
+        body="$(jq -nc --arg p "$profile" --argjson r "$reload" '{profile:(if $p == "" then null else $p end), reload:$r, domains:$ARGS.positional}' \
+          --args ${domains[@]+"${domains[@]}"})"
+        out="$(api /cookies/import "$body" 180)"
+        if [ "$json" = 1 ]; then jq . <<<"$out"
+        else jq -r '"Imported \(.imported) cookies from Chrome" + (if .skipped > 0 then " (\(.skipped) couldn'"'"'t be decrypted)" else "" end) + "."' <<<"$out"; fi
+        ;;
+      set)
+        [ $# -ge 1 ] || die "cookies set needs a FILE. Run \"rexstage cookies --help\"."
+        ensure_app
+        api /cookies "$(jq -c '{cookies:.}' "$1")" | jq -r '"Imported \(.set) cookies."'
+        ;;
+      ""|-h|--help|help) help_cmd cookies ;;
+      *) die "unknown cookies command \"$sub\". Run \"rexstage cookies --help\"." ;;
+    esac
+    ;;
+
+  remote)
+    cmd=remote
+    block="" client="" url_only=0 json=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -b|--block) need $# "$1"; block="$2"; shift 2 ;;
+        -C|--client) need $# "$1"; client="$2"; shift 2 ;;
+        --url-only) url_only=1; shift ;;
+        --json) json=1; shift ;;
+        -h|--help) help_cmd remote; exit 0 ;;
+        *) die "unknown argument: $1" ;;
+      esac
+    done
+    ensure_app
+    out="$(api /remote "$(jq -nc --arg id "$block" '{id:$id}')")"
+    if [ "$json" = 1 ]; then
+      jq . <<<"$out"
+      exit 0
+    fi
+    rurl="$(jq -r '.remote_url' <<<"$out")"
+    if [ "$url_only" = 1 ]; then
+      echo "$rurl"
+      exit 0
+    fi
+    rb="$(rex_bin)"
+    [ -n "$rb" ] || { echo "$rurl"; exit 0; }
+    if [ -z "$client" ]; then
+      client="$("$rb" api call client.list '{}' 2>/dev/null | jq -r '
+        (.clients // [])
+        | map(select(.connection_state == "connected" and (.info.kind // "") == "app"))
+        | (map(select((.info.platform // "") == "ios" or (.principal.transport // "unix") != "unix")) | last) // empty
+        | .client_id // empty
+      ' 2>/dev/null || true)"
+    fi
+    if [ -n "$client" ]; then
+      "$rb" open -C "$client" "$rurl"
+    else
+      "$rb" open "$rurl"
+    fi
+    echo "$rurl"
+    ;;
+
+  links)
+    toggle_links_route links /default-browser /links \
+      '"Links you click in Rex now open in stage panes. Other links open in \(.fallback)."' \
+      '"\(.default) is your default browser again."' \
+      '"On: links clicked in Rex open in stage panes, other links open in \(.fallback)."' \
+      '"Off: \(.default) opens every link. Run \"rexstage links on\" to change that."' \
+      "${1:-status}"
+    ;;
+
+  html-links)
+    toggle_links_route html-links /default-html /html-links \
+      '"Local .html files clicked in Rex now route to RexStage (mode: check `rexstage mode`). Other apps still open them in \(.fallback)."' \
+      '"\(.default) is your default HTML handler again."' \
+      '"On: .html files clicked in Rex route to RexStage, other apps open them in \(.fallback)."' \
+      '"Off: \(.default) opens every .html file. Run \"rexstage html-links on\" to change that."' \
+      "${1:-status}"
+    ;;
+
+  mode)
+    sub="${1:-status}"
+    case "$sub" in
+      -h|--help|help) help_cmd mode; exit 0 ;;
+      status)
+        ensure_app
+        api /mode '{}' | jq -r '"open_mode: \(.open_mode) (" + (if .open_mode == "smart" then "local files & localhost -> RexStage, public web -> default browser, Shift/Option -> Open With HUD" elif .open_mode == "ask" then "always show Open With HUD on Cmd+Click" else "always open directly in right Stage pane" end) + ")"'
+        ;;
+      smart|ask|stage)
+        mkdir -p "$HOME/.rexstage"
+        cfile="$HOME/.rexstage/config.json"
+        if [ -f "$cfile" ]; then
+          jq -e 'type == "object"' "$cfile" >/dev/null 2>&1 || die "$cfile isn't valid JSON; fix it before changing mode"
+          tmp="$(mktemp "$HOME/.rexstage/.config.XXXXXX")"
+          jq --arg m "$sub" '.open_mode = $m' "$cfile" > "$tmp" && mv "$tmp" "$cfile"
+        else
+          jq -n --arg m "$sub" '{open_mode: $m}' > "$cfile"
+        fi
+        if health_ok; then
+          api /mode "$(jq -nc --arg m "$sub" '{mode:$m}')" >/dev/null
+        fi
+        case "$sub" in
+          smart) echo "open_mode set to smart: local files & localhost open directly in RexStage; public web links go to your default browser; hold Shift/Option + Cmd+Click for Open With HUD." ;;
+          ask) echo "open_mode set to ask: Cmd+Click from Rex will always show the Open With chooser." ;;
+          stage) echo "open_mode set to stage: Cmd+Click from Rex will always open directly in the right Stage pane (hold Shift/Option for HUD)." ;;
+        esac
+        ;;
+      *) die "unknown mode \"$sub\". Use smart, stage, ask, or status." ;;
+    esac
+    ;;
+
+  route)
+    parse "$@"
+    sub="${rest[0]:-status}"
+    ensure_app
+    if [ "$sub" = status ]; then
+      out="$(api /routes '{}')"
+      if [ "$json" = 1 ]; then jq . <<<"$out"
+      else
+        echo "open_mode: $(jq -r .open_mode <<<"$out")"
+        jq -r '.routes[] | "\(.group)\t\(if .on then "ON" else "off" end)\tcurrent=\(.default)\tfallback=\(.fallback)"' <<<"$out" | column -t -s $'\t'
+      fi
+      exit 0
+    fi
+    action="${rest[1]:-}"
+    case "$sub" in
+      html|images|video|audio|pdf|md|media|web) ;;
+      *) die "unknown route group \"$sub\". Use html, images, video, audio, pdf, md, media, or web." ;;
+    esac
+    case "$action" in
+      on|off) ;;
+      *) die "usage: rexstage route $sub on|off" ;;
+    esac
+    out="$(api /route "$(jq -nc --arg g "$sub" --argjson on "$([ "$action" = on ] && echo true || echo false)" '{group:$g, on:$on}')" 120)"
+    if [ "$json" = 1 ]; then jq . <<<"$out"
+    else
+      if [ "$action" = on ]; then
+        echo "Routed \"$sub\" clicks from Rex -> RexStage (Finder/other apps still forward to original default app)."
+      else
+        echo "Restored \"$sub\" back to your original macOS default app."
+      fi
+    fi
+    ;;
+
+  open-with)
+    target_arg="" anchor="${REX_BLOCK:-}" session="${REX_SESSION:-}"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -b|--block) need $# "$1"; anchor="$2"; shift 2 ;;
+        -s|--session) need $# "$1"; session="$2"; shift 2 ;;
+        -h|--help) help_cmd open-with; exit 0 ;;
+        -*) die "unknown flag: $1" ;;
+        *) target_arg="$1"; shift ;;
+      esac
+    done
+    [ -n "$target_arg" ] || die "open-with needs a TARGET. Run \"rexstage open-with --help\"."
+    target_arg="$(resolve_target "$target_arg")"
+    [ -n "$session" ] || session="$(current_session)"
+    ensure_app
+    api /open-with "$(jq -nc --arg u "$target_arg" --arg s "$session" --arg b "$anchor" '{url:$u, session:$s, block:$b}')" >/dev/null
+    ;;
+
+  open-external)
+    [ $# -ge 1 ] || die "open-external needs a TARGET."
+    t="$(resolve_target "$1")"
+    ensure_app
+    api /open-external "$(jq -nc --arg u "$t" '{url:$u}')" >/dev/null
+    ;;
+
+  capture-targets)
+    sid="${REX_SESSION:-}" bid="${REX_BLOCK:-}" cwd="$PWD"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -s|--session) need $# "$1"; sid="$2"; shift 2 ;;
+        -b|--block) need $# "$1"; bid="$2"; shift 2 ;;
+        --cwd) need $# "$1"; cwd="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    rb="$(rex_bin)"
+    [ -n "$rb" ] || die "rex binary not found"
+    cap_opts=(capture --format=vt --unwrap)
+    [ -n "$sid" ] && cap_opts+=(-s "$sid")
+    [ -n "$bid" ] && cap_opts+=(-b "$bid")
+    "$rb" "${cap_opts[@]}" 2>/dev/null | "$0" extract-targets --cwd "$cwd"
+    ;;
+
+  extract-targets)
+    cwd="$PWD"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --cwd) need $# "$1"; cwd="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    py_bin=""
+    for cand in /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+      [ -x "$cand" ] && { py_bin="$cand"; break; }
+    done
+    if [ -z "$py_bin" ] && xcode-select -p >/dev/null 2>&1 && [ -x /usr/bin/python3 ]; then
+      py_bin=/usr/bin/python3
+    fi
+    if [ -z "$py_bin" ]; then
+      echo '[]'
+      exit 0
+    fi
+    "$py_bin" -c '
+import json, os, re, sys
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+cwd = os.path.realpath(sys.argv[1] or os.getcwd())
+home = str(Path.home())
+raw = sys.stdin.read()
+
+PREVIEW_EXTS = {
+    ".html": "HTML", ".htm": "HTML", ".xhtml": "HTML",
+    ".png": "Image", ".jpg": "Image", ".jpeg": "Image",
+    ".webp": "Image", ".gif": "Image", ".svg": "Image",
+    ".avif": "Image", ".heic": "Image", ".heif": "Image", ".bmp": "Image",
+    ".mp4": "Video", ".mov": "Video", ".m4v": "Video", ".webm": "Video",
+    ".mp3": "Audio", ".m4a": "Audio", ".wav": "Audio", ".ogg": "Audio", ".flac": "Audio", ".aac": "Audio",
+    ".pdf": "PDF",
+    ".md": "MD", ".markdown": "MD", ".mdx": "MD", ".mmd": "MD", ".mermaid": "MD",
+}
+IGNORED_HOSTS = {"www.w3.org", "w3.org", "schema.org", "example.org"}
+
+osc8_urls = re.findall(r"\x1b\]8;[^;\x07\x1b]*;([^\x07\x1b]+)(?:\x07|\x1b\\)", raw)
+clean = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", raw))
+
+items = []
+seen = set()
+
+def shorten(p):
+    if p == home: return "~"
+    if p.startswith(home + "/"): return "~" + p[len(home):]
+    return p
+
+def add_file(path_str):
+    p = path_str.strip().rstrip(".,;:!?)\"'\''`>）】》")
+    if p.startswith("file://"):
+        p = unquote(urlparse(p).path)
+    p = os.path.expanduser(p)
+    if not os.path.isabs(p):
+        p = os.path.join(cwd, p)
+    real = os.path.realpath(p)
+    if not os.path.isfile(real):
+        return
+    ext = Path(real).suffix.lower()
+    if ext not in PREVIEW_EXTS or real in seen:
+        return
+    seen.add(real)
+    badge = PREVIEW_EXTS[ext]
+    items.append({
+        "id": real,
+        "title": f"[{badge}] {Path(real).name}",
+        "subtitle": shorten(real),
+        "is_file": True,
+    })
+
+def add_url(u):
+    u = u.strip().rstrip(".,;:!?)\"'\''`>）】》")
+    if u.startswith("file://"):
+        add_file(u)
+        return
+    if not (u.startswith("http://") or u.startswith("https://")):
+        return
+    if "..." in u or "…" in u or "<" in u:
+        return
+    parsed = urlparse(u)
+    host = (parsed.hostname or "").lower()
+    if not host or host in IGNORED_HOSTS:
+        return
+    key = u.rstrip("/")
+    if key in seen:
+        return
+    seen.add(key)
+    label = host + (f":{parsed.port}" if parsed.port else "")
+    if parsed.path and parsed.path != "/":
+        seg = parsed.path.rstrip("/").split("/")[-1]
+        if seg:
+            label = f"{label}/{seg}"
+    items.append({
+        "id": u,
+        "title": f"[Web] {label}",
+        "subtitle": u,
+        "is_file": False,
+    })
+
+# 1) OSC 8 clickable links (newest first)
+for u in reversed(osc8_urls):
+    add_url(u)
+
+# 2) Visible lines (newest first)
+url_re = re.compile(r"(?:https?|file)://[^\s\"'\''`<>()\[\]{}）】》]+")
+path_re = re.compile(r"(?<![A-Za-z0-9_/@:-])((?:~|/|\./)?(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,8})")
+
+for line in reversed(clean.splitlines()[-220:]):
+    for m in url_re.finditer(line):
+        add_url(m.group(0))
+    for m in path_re.finditer(line):
+        cand = m.group(1)
+        start = m.start(1)
+        if start >= 2 and line[start - 2 : start] == "//":
+            continue
+        add_file(cand)
+
+print(json.dumps(items[:30], ensure_ascii=False))
+' "$cwd"
+    ;;
+
+  *)
+    echo "Error: unknown command \"$cmd\" for \"rexstage\"" >&2
+    echo "Run 'rexstage --help' for usage." >&2
+    exit 1
+    ;;
+esac

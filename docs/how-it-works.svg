@@ -1,39 +1,103 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14">
-  <rect width="880" height="340" rx="14" fill="#fbfaf7"/>
-  <g>
-    <rect x="30" y="40" width="470" height="260" rx="12" fill="#ffffff" stroke="#d9d4c9"/>
-    <circle cx="52" cy="60" r="5" fill="#e2dfd8"/><circle cx="68" cy="60" r="5" fill="#e2dfd8"/><circle cx="84" cy="60" r="5" fill="#e2dfd8"/>
-    <text x="110" y="65" fill="#77736a" font-size="13">Rex window</text>
-    <rect x="46" y="84" width="200" height="200" rx="8" fill="#f4f2ed" stroke="#e2dfd8"/>
-    <text x="62" y="108" fill="#1d1b16" font-weight="600">shell</text>
-    <text x="62" y="134" fill="#77736a" font-family="ui-monospace, Menlo, monospace" font-size="12">$ rexweb open 3000</text>
-    <rect x="258" y="84" width="226" height="200" rx="8" fill="#f4f2ed" stroke="#e2dfd8"/>
-    <text x="274" y="108" fill="#1d1b16" font-weight="600">rexweb-pane</text>
-    <text x="274" y="128" fill="#77736a" font-size="12">keeps the pane open</text>
-  </g>
-  <g>
-    <rect x="270" y="150" width="226" height="138" rx="8" fill="#ffffff" stroke="#e2553a" stroke-width="2" transform="translate(-12 -6)"/>
-    <text x="274" y="170" fill="#e2553a" font-weight="600">WebKit window</text>
-    <text x="274" y="190" fill="#77736a" font-size="12">from RexWeb.app, laid exactly</text>
-    <text x="274" y="206" fill="#77736a" font-size="12">over the pane's body</text>
-    <rect x="274" y="222" width="190" height="10" rx="5" fill="#f1ede6"/>
-    <rect x="274" y="240" width="150" height="10" rx="5" fill="#f1ede6"/>
-    <rect x="274" y="258" width="170" height="10" rx="5" fill="#f1ede6"/>
-  </g>
-  <g>
-    <rect x="590" y="52" width="260" height="112" rx="12" fill="#ffffff" stroke="#d9d4c9"/>
-    <text x="610" y="82" fill="#1d1b16" font-weight="600">RexWeb.app</text>
-    <text x="610" y="106" fill="#77736a" font-size="12">follows the layout with rex events</text>
-    <text x="610" y="124" fill="#77736a" font-size="12">and session.view, keeps each window</text>
-    <text x="610" y="142" fill="#77736a" font-size="12">just above its Rex window</text>
-    <rect x="590" y="200" width="260" height="84" rx="12" fill="#ffffff" stroke="#d9d4c9"/>
-    <text x="610" y="230" fill="#1d1b16" font-weight="600">rexweb CLI and agents</text>
-    <text x="610" y="252" fill="#77736a" font-size="12">open, snapshot, click, type, eval,</text>
-    <text x="610" y="270" fill="#77736a" font-size="12">screenshot over 127.0.0.1:18802</text>
-  </g>
-  <g stroke="#b8b2a6" stroke-width="1.5" fill="none" marker-end="url(#a)">
-    <path d="M590 108 C 540 108, 530 160, 486 180"/>
-    <path d="M720 200 L 720 168"/>
-  </g>
-  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#b8b2a6"/></marker></defs>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 460" width="960" height="460">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1017"/>
+      <stop offset="100%" stop-color="#141925"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#60a5fa"/>
+      <stop offset="100%" stop-color="#a78bfa"/>
+    </linearGradient>
+    <linearGradient id="green" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrowPurple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="460" rx="18" fill="url(#bg)"/>
+  <rect x="1" y="1" width="958" height="458" rx="17" fill="none" stroke="#252c3d" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="46" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="21" font-weight="700">How RexStage Works</text>
+  <text x="36" y="68" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="13">One native AppKit + WebKit Stage per Rex Tab · Isolated Control &amp; HTTP 206 Media Planes · Zero CDN</text>
+
+  <!-- Left Column: Rex Terminal -->
+  <rect x="36" y="96" width="232" height="328" rx="14" fill="#161b26" stroke="#2c3548" stroke-width="1.5"/>
+  <text x="54" y="124" fill="#60a5fa" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12" font-weight="700">REX TERMINAL</text>
+  <text x="54" y="143" fill="#cbd5e1" font-family="-apple-system,sans-serif" font-size="12">Per-Worktree Tab Scoped</text>
+
+  <rect x="52" y="160" width="200" height="58" rx="9" fill="#1e2536" stroke="#334155"/>
+  <text x="64" y="182" fill="#f1f5f9" font-family="-apple-system,sans-serif" font-size="12.5" font-weight="600">Coding Agents &amp; Shell</text>
+  <text x="64" y="202" fill="#94a3b8" font-family="ui-monospace,Menlo,monospace" font-size="10.5">rexstage open · diff · context</text>
+
+  <rect x="52" y="230" width="200" height="58" rx="9" fill="#1e2536" stroke="#334155"/>
+  <text x="64" y="252" fill="#f1f5f9" font-family="-apple-system,sans-serif" font-size="12.5" font-weight="600">Triggers (Zero Friction)</text>
+  <text x="64" y="272" fill="#94a3b8" font-family="-apple-system,sans-serif" font-size="11">Cmd+Click · Shift+Cmd+O · Shelf · Yazi</text>
+
+  <rect x="52" y="300" width="200" height="106" rx="9" fill="#1a2130" stroke="#2f3b52" stroke-dasharray="4 3"/>
+  <text x="64" y="322" fill="#93c5fd" font-family="ui-monospace,Menlo,monospace" font-size="11" font-weight="700">rexstage-pane (holder)</text>
+  <text x="64" y="344" fill="#94a3b8" font-family="-apple-system,sans-serif" font-size="11">• Reserves tiled Rex slot</text>
+  <text x="64" y="362" fill="#94a3b8" font-family="-apple-system,sans-serif" font-size="11">• Restores all tabs on restart</text>
+  <text x="64" y="380" fill="#94a3b8" font-family="-apple-system,sans-serif" font-size="11">• Auto-yields to floating layers</text>
+  <text x="64" y="398" fill="#94a3b8" font-family="-apple-system,sans-serif" font-size="11">  (Lazygit · Yazi · Shelf drawer)</text>
+
+  <!-- Center Column: RexStage.app Core -->
+  <rect x="318" y="96" width="292" height="328" rx="14" fill="#161b26" stroke="url(#accent)" stroke-width="1.8"/>
+  <text x="336" y="124" fill="#c4b5fd" font-family="ui-monospace,Menlo,monospace" font-size="12" font-weight="700">REXSTAGE.APP (NATIVE SWIFT)</text>
+  <text x="336" y="143" fill="#cbd5e1" font-family="-apple-system,sans-serif" font-size="12">Zero-Flicker Overlay + Isolated Planes</text>
+
+  <rect x="334" y="160" width="260" height="72" rx="9" fill="#1d2434" stroke="#3b4963"/>
+  <text x="346" y="180" fill="#60a5fa" font-family="ui-monospace,Menlo,monospace" font-size="11" font-weight="700">CONTROL PLANE (POST 127.0.0.1:18802)</text>
+  <text x="346" y="199" fill="#cbd5e1" font-family="-apple-system,sans-serif" font-size="11">Auth: x-rexstage-token · Rejects Web Origins</text>
+  <text x="346" y="218" fill="#94a3b8" font-family="ui-monospace,Menlo,monospace" font-size="10.5">/smart-open /tabs /compare /context /eval</text>
+
+  <rect x="334" y="244" width="260" height="82" rx="9" fill="#152626" stroke="#22554c"/>
+  <text x="346" y="264" fill="#34d399" font-family="ui-monospace,Menlo,monospace" font-size="11" font-weight="700">MEDIA PLANE (GET /m/&lt;mediaToken&gt;/…)</text>
+  <text x="346" y="283" fill="#cbd5e1" font-family="-apple-system,sans-serif" font-size="11">Ephemeral read-only token · Opaque mount IDs</text>
+  <text x="346" y="301" fill="#94a3b8" font-family="-apple-system,sans-serif" font-size="11">Off-main chunked HTTP 206 Range streaming</text>
+  <text x="346" y="318" fill="#94a3b8" font-family="-apple-system,sans-serif" font-size="11">Offline vendor assets (marked/hljs/Mermaid/KaTeX)</text>
+
+  <rect x="334" y="338" width="260" height="68" rx="9" fill="#1d2434" stroke="#3b4963"/>
+  <text x="346" y="358" fill="#f472b6" font-family="ui-monospace,Menlo,monospace" font-size="11" font-weight="700">TRACKER + ATOMIC FILEWATCHER</text>
+  <text x="346" y="377" fill="#cbd5e1" font-family="-apple-system,sans-serif" font-size="11">NDJSON events · normal+1 Z-order · state.json</text>
+  <text x="346" y="394" fill="#94a3b8" font-family="-apple-system,sans-serif" font-size="11">Direct JS live reload (scroll &amp; SVG cache safe)</text>
+
+  <!-- Right Column: Multi-Tab Stage Viewers -->
+  <rect x="660" y="96" width="264" height="328" rx="14" fill="#161b26" stroke="url(#green)" stroke-width="1.6"/>
+  <text x="678" y="124" fill="#34d399" font-family="ui-monospace,Menlo,monospace" font-size="12" font-weight="700">UNIFIED STAGE VIEWERS</text>
+  <text x="678" y="143" fill="#cbd5e1" font-family="-apple-system,sans-serif" font-size="12">One Multi-Tab WKWebView Pane</text>
+
+  <rect x="676" y="160" width="232" height="44" rx="8" fill="#1e2536" stroke="#334155"/>
+  <text x="688" y="179" fill="#f8fafc" font-family="-apple-system,sans-serif" font-size="12" font-weight="600">Web &amp; Local HTML</text>
+  <text x="688" y="196" fill="#94a3b8" font-family="-apple-system,sans-serif" font-size="10.5">Web Inspector · Cookies · Snapshot/Click/Eval</text>
+
+  <rect x="676" y="212" width="232" height="44" rx="8" fill="#1e2536" stroke="#334155"/>
+  <text x="688" y="231" fill="#f8fafc" font-family="-apple-system,sans-serif" font-size="12" font-weight="600">Offline Markdown (.md / .mmd)</text>
+  <text x="688" y="248" fill="#94a3b8" font-family="-apple-system,sans-serif" font-size="10.5">GFM · Highlight · Lazy Mermaid &amp; KaTeX · TOC</text>
+
+  <rect x="676" y="264" width="232" height="44" rx="8" fill="#1e2536" stroke="#334155"/>
+  <text x="688" y="283" fill="#f8fafc" font-family="-apple-system,sans-serif" font-size="12" font-weight="600">Image &amp; Before/After Diff</text>
+  <text x="688" y="300" fill="#94a3b8" font-family="-apple-system,sans-serif" font-size="10.5">Zoom/Pan · ←→ Folder · Live Split/Blink Diff</text>
+
+  <rect x="676" y="316" width="232" height="44" rx="8" fill="#1e2536" stroke="#334155"/>
+  <text x="688" y="335" fill="#f8fafc" font-family="-apple-system,sans-serif" font-size="12" font-weight="600">Video / Audio &amp; PDF</text>
+  <text x="688" y="352" fill="#94a3b8" font-family="-apple-system,sans-serif" font-size="10.5">206 Scrub · ,/. Frame Step · Frame PNG · PDFKit</text>
+
+  <rect x="676" y="370" width="232" height="36" rx="8" fill="#192136" stroke="#3b4d71"/>
+  <text x="688" y="392" fill="#93c5fd" font-family="-apple-system,sans-serif" font-size="11.5" font-weight="600">⇧⌘C Agent Context · ⌘O External App</text>
+
+  <!-- Arrows -->
+  <line x1="268" y1="190" x2="315" y2="190" stroke="#60a5fa" stroke-width="2" marker-end="url(#arrowBlue)"/>
+  <line x1="268" y1="355" x2="315" y2="355" stroke="#a78bfa" stroke-width="2" marker-end="url(#arrowPurple)" marker-start="url(#arrowPurple)"/>
+  <line x1="610" y1="280" x2="657" y2="280" stroke="#34d399" stroke-width="2" marker-end="url(#arrowGreen)"/>
+  <line x1="657" y1="388" x2="610" y2="388" stroke="#60a5fa" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrowBlue)"/>
 </svg>
