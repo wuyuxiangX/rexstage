@@ -29,6 +29,15 @@ final class Tracker {
 
   static let aboveNormalLevel = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue + 1)
 
+  private static let selfPID = Int(ProcessInfo.processInfo.processIdentifier)
+
+  struct WindowSnapshot {
+    let rex: [RexWindow]
+    let order: [Int]
+    /// Visible `layer == 0` windows owned by other processes in front-to-back order (for occlusion checks).
+    let normalWindows: [(number: Int, bounds: CGRect)]
+  }
+
   func start() {
     stopped = false
     let wnc = NSWorkspace.shared.notificationCenter
@@ -38,6 +47,17 @@ final class Tracker {
       self?.tick(force: true)
     }
     wnc.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.tick(force: true)
+    }
+    wnc.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.learnWindows()
+      self?.tick(force: true)
+    }
+    wnc.addObserver(forName: NSWorkspace.didHideApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.tick(force: true)
+    }
+    wnc.addObserver(forName: NSWorkspace.didUnhideApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.learnWindows()
       self?.tick(force: true)
     }
     NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -301,21 +321,35 @@ final class Tracker {
     return out
   }
 
-  static func rexWindows() -> (rex: [RexWindow], order: [Int]) {
+  static func windowSnapshot() -> WindowSnapshot {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     var rex: [RexWindow] = []
     var order: [Int] = []
+    var normalWindows: [(number: Int, bounds: CGRect)] = []
     for w in list {
       guard let n = w[kCGWindowNumber as String] as? Int else { continue }
       order.append(n)
-      let owner = w[kCGWindowOwnerName as String] as? String ?? ""
       let layer = w[kCGWindowLayer as String] as? Int ?? 0
-      guard layer == 0, owner == "Rex" || owner.hasPrefix("Rex ") else { continue }
-      guard let bd = w[kCGWindowBounds as String] as? NSDictionary,
-            let r = CGRect(dictionaryRepresentation: bd), r.width > 200, r.height > 200 else { continue }
+      guard layer == 0 else { continue }
+      let alpha = w[kCGWindowAlpha as String] as? Double ?? 1.0
+      guard alpha > 0.01,
+            let bd = w[kCGWindowBounds as String] as? NSDictionary,
+            let r = CGRect(dictionaryRepresentation: bd),
+            r.width > 20, r.height > 20 else { continue }
+      let pid = w[kCGWindowOwnerPID as String] as? Int ?? 0
+      if pid != selfPID {
+        normalWindows.append((number: n, bounds: r))
+      }
+      let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+      guard owner == "Rex" || owner.hasPrefix("Rex "), r.width > 200, r.height > 200 else { continue }
       rex.append(RexWindow(number: n, name: w[kCGWindowName as String] as? String ?? "", bounds: r))
     }
-    return (rex, order)
+    return WindowSnapshot(rex: rex, order: order, normalWindows: normalWindows)
+  }
+
+  static func rexWindows() -> (rex: [RexWindow], order: [Int]) {
+    let snap = windowSnapshot()
+    return (snap.rex, snap.order)
   }
 
   struct Placement {
@@ -418,9 +452,10 @@ final class Tracker {
     if !needsFastTick && now.timeIntervalSince(lastIdleTick) < 0.25 { return }
     lastIdleTick = now
 
-    let (rexWins, order) = Tracker.rexWindows()
+    let snap = Tracker.windowSnapshot()
+    let rexWins = snap.rex
+    let order = snap.order
     let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-    let ours = Set(panels.map { $0.window.windowNumber })
 
     // Fast session-switch detection (~50ms cadence while Rex is active) so switching sessions hides old panes immediately.
     if (rexActive || selfActive) && now.timeIntervalSince(lastSessionPoll) >= 0.05 {
@@ -469,6 +504,23 @@ final class Tracker {
       let (body, radius) = Tracker.body(frac, floating: place.floating, in: rw.bounds, ins)
       if let l = p.window.contentView?.layer, l.cornerRadius != CGFloat(radius) { l.cornerRadius = CGFloat(radius) }
       guard body.width > 20, body.height > 20 else { hide(p); continue }
+
+      // Never float over another normal-layer app window (e.g. Dia, Chrome, Xcode) that sits in front of `rw`
+      // and overlaps this panel. Side-by-side non-overlapping windows stay visible.
+      var occludedByOtherWindow = false
+      for w in snap.normalWindows {
+        if w.number == rw.number { break }
+        let inter = w.bounds.intersection(body)
+        if !inter.isNull && inter.width > 4 && inter.height > 4 {
+          occludedByOtherWindow = true
+          break
+        }
+      }
+      if occludedByOtherWindow {
+        hide(p)
+        continue
+      }
+
       let x0 = (body.minX).rounded(.up), x1 = (body.maxX).rounded(.down)
       let y0 = (body.minY).rounded(.up), y1 = (body.maxY).rounded(.down)
       let ns = NSRect(x: x0, y: primaryHeight - y1, width: x1 - x0, height: y1 - y0)
@@ -487,16 +539,13 @@ final class Tracker {
       } else {
         let mine = p.window.windowNumber
         let iMine = order.firstIndex(of: mine), iRex = order.firstIndex(of: rw.number)
-        var stacked = false
-        if let iMine, let iRex, iMine < iRex {
-          stacked = order[(iMine + 1)..<iRex].allSatisfy { ours.contains($0) }
-        }
-        if !p.visible || levelChanged || !stacked { p.window.order(.above, relativeTo: rw.number) }
+        let aboveRex = (iMine != nil && iRex != nil && iMine! < iRex!)
+        if !p.visible || levelChanged || !aboveRex { p.window.order(.above, relativeTo: rw.number) }
       }
       p.visible = true
       if p.pendingFocus {
         p.pendingFocus = false
-        App.shared.focus(p)
+        if rexActive || selfActive { App.shared.focus(p) }
       }
 
       let isFocused = Tracker.focused(in: v) == p.id
