@@ -527,6 +527,26 @@ final class MediaServer {
     }
   }
 
+  private static func finishConnection(_ conn: NWConnection) {
+    // `.finalMessage` sends TCP FIN; wait for peer EOF (or short timeout) before cancelling
+    // so large responses over loopback or Tailscale are never truncated with TCP RST.
+    let lock = NSLock()
+    var finished = false
+    let cancelOnce = {
+      lock.lock()
+      let shouldCancel = !finished
+      finished = true
+      lock.unlock()
+      if shouldCancel { conn.cancel() }
+    }
+    conn.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in
+      cancelOnce()
+    }
+    Self.queue.asyncAfter(deadline: .now() + 5) {
+      cancelOnce()
+    }
+  }
+
   private func sendSimple(_ conn: NWConnection, status: Int, reason: String, contentType: String, body: Data, headOnly: Bool, extraHeaders: String = "") {
     let head = "HTTP/1.1 \(status) \(reason)\r\n" +
       "Content-Type: \(contentType)\r\n" +
@@ -537,8 +557,8 @@ final class MediaServer {
       extraHeaders +
       "Connection: close\r\n\r\n"
     let payload = headOnly ? Data(head.utf8) : (Data(head.utf8) + body)
-    conn.send(content: payload, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
-      conn.cancel()
+    conn.send(content: payload, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { err in
+      if err != nil { conn.cancel() } else { Self.finishConnection(conn) }
     })
   }
 
@@ -624,8 +644,8 @@ final class MediaServer {
 
     if headOnly || length == 0 {
       try? fh.close()
-      conn.send(content: Data(headerStr.utf8), contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
-        conn.cancel()
+      conn.send(content: Data(headerStr.utf8), contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { err in
+        if err != nil { conn.cancel() } else { Self.finishConnection(conn) }
       })
       return
     }
@@ -637,7 +657,7 @@ final class MediaServer {
       return sendSimple(conn, status: 500, reason: "Internal Server Error", contentType: "text/plain", body: Data("seek failed".utf8), headOnly: false)
     }
 
-    conn.send(content: Data(headerStr.utf8), completion: .contentProcessed { err in
+    conn.send(content: Data(headerStr.utf8), contentContext: .defaultMessage, isComplete: true, completion: .contentProcessed { err in
       if err != nil {
         try? fh.close()
         conn.cancel()
@@ -652,8 +672,8 @@ final class MediaServer {
   private static func streamChunks(conn: NWConnection, fh: FileHandle, remaining: UInt64) {
     if remaining == 0 {
       try? fh.close()
-      conn.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
-        conn.cancel()
+      conn.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { err in
+        if err != nil { conn.cancel() } else { Self.finishConnection(conn) }
       })
       return
     }
@@ -661,21 +681,28 @@ final class MediaServer {
     let data = (try? fh.read(upToCount: chunkSize)) ?? Data()
     if data.isEmpty {
       try? fh.close()
-      conn.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
-        conn.cancel()
+      conn.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { err in
+        if err != nil { conn.cancel() } else { Self.finishConnection(conn) }
       })
       return
     }
     let nextRemaining = remaining > UInt64(data.count) ? remaining - UInt64(data.count) : 0
     let isLast = nextRemaining == 0
+    // Every TCP chunk send MUST pass `isComplete: true` so Network.framework delivers `.contentProcessed`;
+    // only `.finalMessage` signals TCP FIN on the last chunk.
     conn.send(
       content: data,
       contentContext: isLast ? .finalMessage : .defaultMessage,
-      isComplete: isLast,
+      isComplete: true,
       completion: .contentProcessed { err in
-        if err != nil || isLast {
+        if err != nil {
           try? fh.close()
           conn.cancel()
+          return
+        }
+        if isLast {
+          try? fh.close()
+          Self.finishConnection(conn)
           return
         }
         Self.queue.async {
