@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Mobile-first & desktop-ready Remote Stage Hub served strictly over the read-only MediaServer plane
@@ -38,11 +39,58 @@ enum RemoteHub {
     }
   }
 
+  /// Reads the host Mac's active private LAN IPv4 (en0/en1) and Tailscale CGNAT IPv4 (100.64.0.0/10)
+  /// so Remote Hub can offer direct clickable LAN / Tailscale links for `localhost:<port>` dev servers.
+  private static func localNetworkAddresses() -> (lanIP: String?, tailscaleIP: String?) {
+    var ifaddr: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return (nil, nil) }
+    defer { freeifaddrs(ifaddr) }
+
+    var lanPrimary: String?
+    var lanFallback: String?
+    var tailscaleIP: String?
+
+    var cur: UnsafeMutablePointer<ifaddrs>? = first
+    while let ptr = cur {
+      defer { cur = ptr.pointee.ifa_next }
+      let flags = ptr.pointee.ifa_flags
+      guard (flags & UInt32(IFF_UP)) != 0,
+            (flags & UInt32(IFF_LOOPBACK)) == 0,
+            let sa = ptr.pointee.ifa_addr,
+            sa.pointee.sa_family == UInt8(AF_INET) else { continue }
+
+      let name = String(cString: ptr.pointee.ifa_name)
+      var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+      var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+      guard inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil else { continue }
+      let ip = String(cString: buf)
+      let hostOrder = UInt32(bigEndian: sin.sin_addr.s_addr)
+      let a = (hostOrder >> 24) & 0xff
+      let b = (hostOrder >> 16) & 0xff
+
+      if a == 100 && (64...127).contains(b) {
+        if tailscaleIP == nil || name.hasPrefix("utun") { tailscaleIP = ip }
+        continue
+      }
+      let isRFC1918 = (a == 192 && b == 168) || a == 10 || (a == 172 && (16...31).contains(b))
+      guard isRFC1918 else { continue }
+      if name == "en0" || name == "en1" {
+        if lanPrimary == nil || name == "en0" { lanPrimary = ip }
+      } else if !name.hasPrefix("utun") && !name.hasPrefix("bridge") && !name.hasPrefix("awdl") && !name.hasPrefix("llw") {
+        if lanFallback == nil { lanFallback = ip }
+      }
+    }
+    return (lanPrimary ?? lanFallback, tailscaleIP)
+  }
+
   /// Combines the main-thread panel snapshot with off-main Inbox filesystem loading.
   static func buildStatePayload(panels: [[String: Any]]) -> [String: Any] {
-    [
+    let addrs = localNetworkAddresses()
+    return [
       "host": Host.current().localizedName ?? "Mac",
       "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+      "lan_ip": addrs.lanIP ?? "",
+      "tailscale_ip": addrs.tailscaleIP ?? "",
       "panels": panels,
       "inbox": loadRexShelfInbox(),
     ]
@@ -219,11 +267,15 @@ enum RemoteHub {
         }
         .card h2 { margin: 0 0 8px; font-size: 16px; font-weight: 650; }
         .card p { margin: 0 0 14px; font-size: 13px; color: var(--muted); line-height: 1.55; word-break: break-all; }
-        .primary-link {
+        .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+        .primary-link, .secondary-link {
           display: inline-flex; align-items: center; gap: 6px;
           padding: 8px 14px; border-radius: 10px; text-decoration: none;
-          background: var(--accent); color: #fff; font-size: 13px; font-weight: 600;
+          font-size: 13px; font-weight: 600;
         }
+        .primary-link { background: var(--accent); color: #fff; }
+        .secondary-link { background: var(--hover); color: var(--fg); border: 1px solid var(--border); }
+        .hint { margin: 12px 0 0; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
 
         #scrim {
           position: fixed; inset: 0; z-index: 40;
@@ -291,7 +343,8 @@ enum RemoteHub {
             <div class="card">
               <h2 id="empty-title">No Stage Tabs Open</h2>
               <p id="empty-desc">Open a file with RexStage on your Mac or check your background auto-captured Inbox.</p>
-              <a id="empty-link" class="primary-link" href="#" target="_blank" rel="noopener noreferrer" style="display:none">Open Link ↗</a>
+              <div id="empty-actions" class="actions"></div>
+              <p id="empty-hint" class="hint" style="display:none"></p>
             </div>
           </div>
         </main>
@@ -312,7 +365,8 @@ enum RemoteHub {
         const emptyEl = document.getElementById('empty');
         const emptyTitle = document.getElementById('empty-title');
         const emptyDesc = document.getElementById('empty-desc');
-        const emptyLink = document.getElementById('empty-link');
+        const emptyActions = document.getElementById('empty-actions');
+        const emptyHint = document.getElementById('empty-hint');
         const pickerBtn = document.getElementById('picker-btn');
         const pickerTitle = document.getElementById('picker-title');
         const curBadge = document.getElementById('cur-badge');
@@ -346,6 +400,29 @@ enum RemoteHub {
         }
         function isSafeMediaPath(p) {
           return typeof p === 'string' && p.startsWith('/m/');
+        }
+        function parseLocalhostUrl(raw) {
+          try {
+            const u = new URL(raw);
+            if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+            const h = u.hostname.toLowerCase();
+            if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]') return u;
+            return null;
+          } catch { return null; }
+        }
+        function rewriteHost(u, host) {
+          const copy = new URL(u.toString());
+          copy.hostname = host;
+          return copy.toString();
+        }
+        function addActionLink(label, href, primary) {
+          const a = document.createElement('a');
+          a.className = primary ? 'primary-link' : 'secondary-link';
+          a.href = href;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = label;
+          emptyActions.appendChild(a);
         }
         function makeEl(tag, className, text) {
           const el = document.createElement(tag);
@@ -406,7 +483,8 @@ enum RemoteHub {
             emptyEl.classList.add('show');
             emptyTitle.textContent = 'No Stage Tabs Open';
             emptyDesc.textContent = 'Open a file with RexStage on your Mac, or wait for background auto-captured deliverables.';
-            emptyLink.style.display = 'none';
+            emptyActions.textContent = '';
+            emptyHint.style.display = 'none';
             currentFrameUrl = '';
             return;
           }
@@ -433,15 +511,41 @@ enum RemoteHub {
             currentFrameUrl = '';
             emptyEl.classList.add('show');
             emptyTitle.textContent = it.title || 'External Link';
-            emptyDesc.textContent = it.url || it.target || '';
             const href = it.url || it.target || '';
-            if (/^https?:\\/\\//i.test(href)) {
-              emptyLink.href = href;
-              emptyLink.style.display = 'inline-flex';
+            emptyDesc.textContent = href;
+            emptyActions.textContent = '';
+            emptyHint.style.display = 'none';
+            const localUrl = parseLocalhostUrl(href);
+            if (localUrl) {
+              const portTag = localUrl.port ? (':' + localUrl.port) : '';
+              const candidates = [];
+              if (state.lan_ip) {
+                candidates.push({
+                  host: state.lan_ip,
+                  label: `局域网打开 (${state.lan_ip}${portTag}) ↗`,
+                  href: rewriteHost(localUrl, state.lan_ip),
+                });
+              }
+              if (state.tailscale_ip) {
+                candidates.push({
+                  host: state.tailscale_ip,
+                  label: `Tailscale 打开 (${state.tailscale_ip}${portTag}) ↗`,
+                  href: rewriteHost(localUrl, state.tailscale_ip),
+                });
+              }
+              const curHost = location.hostname;
+              candidates.sort((a, b) => (b.host === curHost ? 1 : 0) - (a.host === curHost ? 1 : 0));
+              candidates.forEach((c, idx) => addActionLink(c.label, c.href, idx === 0));
+              addActionLink(`Localhost${portTag} ↗`, href, candidates.length === 0);
+              popoutBtn.href = candidates.length ? candidates[0].href : href;
+              popoutBtn.style.display = 'inline-flex';
+              emptyHint.textContent = '如果开发服务仅绑定 127.0.0.1（不监听局域网），可在远端 Rex 终端卡片里直接按 Enter 或点击链接，走 Rex 加密端口转发打开。';
+              emptyHint.style.display = 'block';
+            } else if (/^https?:\\/\\//i.test(href)) {
+              addActionLink('Open Link ↗', href, true);
               popoutBtn.href = href;
               popoutBtn.style.display = 'inline-flex';
             } else {
-              emptyLink.style.display = 'none';
               popoutBtn.style.display = 'none';
             }
           }

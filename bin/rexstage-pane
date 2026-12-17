@@ -75,7 +75,12 @@ render_info() {
     "\n  \u001b[2m──────────────────────────────\u001b[0m\n" +
     "  \u001b[32m⏎ Enter\u001b[0m 打开预览   \u001b[32m1-9\u001b[0m 切Tab并打开\n" +
     (if $msg != "" then "  \u001b[33m" + ($msg | clean) + "\u001b[0m\n" else "" end) +
-    (if (.remote_url // "") != "" then
+    (if .kind == "web" and ((.url // "") | test("^https?://")) then
+      "\n  \u001b[2m当前网页（点按自动转发）:\u001b[0m\n  \u001b[36m" + (.url | clean) + "\u001b[0m\n" +
+      (if (.remote_url // "") != "" then
+        "  \u001b[2m预览总览: " + (.remote_url | clean) + "\u001b[0m\n"
+      else "" end)
+    elif (.remote_url // "") != "" then
       "\n  \u001b[2m链接（点按自动转发）:\u001b[0m\n  \u001b[36m" + (.remote_url | clean) + "\u001b[0m\n"
     else "" end)
   ' <<<"$info_json" 2>/dev/null || true)"
@@ -203,13 +208,13 @@ while [ "$missing" -lt 30 ]; do
           IFS= read -r -s -t 0.05 -n 8 _ 2>/dev/null || true
           ;;
         ""|$'\n'|$'\r'|o|O)
-          rurl="$(jq -r '.remote_url // empty' <<<"$last_info" 2>/dev/null || true)"
+          rurl="$(jq -r 'if .kind == "web" and ((.url // "") | test("^https?://")) then .url else (.remote_url // empty) end' <<<"$last_info" 2>/dev/null || true)"
           open_on_client "$rurl"
           ;;
         [1-9])
           post /tabs "$(jq -nc --arg id "$id" --argjson idx "$((key - 1))" '{id:$id, action:"select", index:$idx}')" 2 >/dev/null || true
           info="$(post /info "$(jq -nc --arg id "$id" '{id:$id}')" 2)"
-          rurl="$(jq -r '.remote_url // empty' <<<"$info" 2>/dev/null || true)"
+          rurl="$(jq -r 'if .kind == "web" and ((.url // "") | test("^https?://")) then .url else (.remote_url // empty) end' <<<"$info" 2>/dev/null || true)"
           [ -n "$info" ] && render_info "$info"
           open_on_client "$rurl"
           ;;
