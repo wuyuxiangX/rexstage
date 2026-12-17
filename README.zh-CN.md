@@ -57,6 +57,11 @@ rexstage context --screenshot                # 一键把当前画面上下文回
 
 完整 CLI 与 Agent 自动化文档见 [AGENTS.md](AGENTS.md)（或运行 `rexstage skill`）。
 
+## Rex 插件三件套
+
+- **[rex-worktree](https://github.com/wuyuxiangX/rex-worktree)** — 原生 Git Worktree 工作流（1 项目 = 1 Session，1 Worktree = 1 Tab）
+- **[rex-agent-resume](https://github.com/wuyuxiangX/rex-agent-resume)** — Rex 重启后 AI Coding Agent 会话原样恢复
+
 ## 协议
 
 MIT License，详见 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。底层 macOS 窗口贴合思路最初源自 [`acoyfellow/rexweb`](https://github.com/acoyfellow/rexweb)（MIT）。

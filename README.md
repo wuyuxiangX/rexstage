@@ -57,6 +57,11 @@ rexstage context --screenshot                # send current preview context back
 
 See [AGENTS.md](AGENTS.md) (`rexstage skill`) for full CLI and agent automation commands.
 
+## More Rex Plugins
+
+- **[rex-worktree](https://github.com/wuyuxiangX/rex-worktree)** — Native Git worktree workflow (`1 Repo = 1 Session, 1 Worktree = 1 Tab`)
+- **[rex-agent-resume](https://github.com/wuyuxiangX/rex-agent-resume)** — Restore AI coding agent sessions across Rex restarts exactly as you left them
+
 ## License
 
 MIT — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Originally built upon the macOS window-overlay concept from [`acoyfellow/rexweb`](https://github.com/acoyfellow/rexweb) (MIT).
