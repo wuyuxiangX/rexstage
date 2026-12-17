@@ -56,7 +56,7 @@ render_info() {
   last_info="$info_json"
   local screen
   screen="$(jq -r --arg msg "$status_msg" '
-    def clean: tostring | gsub("[\\u0000-\\u001f\\u007f]"; "");
+    def clean: tostring | gsub("[[:cntrl:]]"; "");
     def badge:
       if . == "markdown" then "MD"
       elif . == "image" then "IMG"
@@ -113,7 +113,7 @@ open_on_client() {
     fi
     if [ "$rc" -ne 0 ] || [ -n "$err" ]; then
       if grep -qi "Remote Control" <<<"$err"; then
-        status_msg="请在 iPhone Rex: Settings → General 开启 Remote Control"
+        status_msg="请在远端 Rex: Settings → General 开启 Remote Control（或直接点击下方链接）"
       elif [ -n "$err" ]; then
         status_msg="转发失败: ${err%%$'\n'*}"
       else
