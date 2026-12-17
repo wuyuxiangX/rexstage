@@ -278,6 +278,11 @@ final class Panel: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegat
 
   func windowDidBecomeKey(_ notification: Notification) {
     lastActive = Date()
+    if !App.shared.tracker.rexWasActive {
+      App.shared.tracker.rexWasActive = true
+      pendingFocus = true
+      App.shared.activateRex()
+    }
     Rex.async(["focus", "-s", session, id])
   }
 
