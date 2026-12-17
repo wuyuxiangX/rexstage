@@ -524,6 +524,27 @@ final class Tracker {
     if !screenshotHUD { rexWasActive = rexActive || selfActive }
   }
 
+  private static let maxGridFitError: Double = 96
+
+  /// Measures how far `w`'s computed pane rect deviates from Rex's reported terminal grid size for `p`.
+  /// Auxiliary Rex windows (Settings, Diagnostics, About) deviate by hundreds of points, while the true host fits closely.
+  func gridFitError(of w: RexWindow, for p: Panel, place: Placement, primaryHeight: CGFloat) -> Double? {
+    guard let g = grids[p.id], g.columns > 0, g.rows > 0, g.cellWidth > 0, g.cellHeight > 0 else { return nil }
+    let body = Tracker.body(place.rect, floating: place.floating, in: w.bounds, insets).body
+    let s = Tracker.scale(at: w.bounds, primaryHeight: primaryHeight)
+    return abs(body.width - g.columns * g.cellWidth / s) + abs(body.height - g.rows * g.cellHeight / s)
+  }
+
+  private func windowFitsSession(_ w: RexWindow, session: String, primaryHeight: CGFloat) -> Bool {
+    guard let v = views[session] else { return true }
+    for p in App.shared.panels.values where p.session == session && displayed[p.id] == true {
+      guard let place = Tracker.placement(of: p.id, in: v),
+            let err = gridFitError(of: w, for: p, place: place, primaryHeight: primaryHeight) else { continue }
+      if err > Self.maxGridFitError { return false }
+    }
+    return true
+  }
+
   func learnWindows() {
     let wins = Tracker.rexWindows().rex
     let live = Set(wins.map(\.number))
@@ -531,9 +552,17 @@ final class Tracker {
     focusedSession = RexChrome.lastFocusedSession()
     let rexActive = NSWorkspace.shared.frontmostApplication?.bundleIdentifier?.hasPrefix("com.superlogical.rex") == true
     guard rexActive, let front = wins.first, let session = focusedSession else { pendingPair = nil; return }
+    let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
     if wins.count == 1 {
-      windowSession = [front.number: session]
-      pendingPair = (front.number, session)
+      if windowFitsSession(front, session: session, primaryHeight: primaryHeight) {
+        windowSession = [front.number: session]
+        pendingPair = (front.number, session)
+      }
+      return
+    }
+    // Never hijack a session's host pairing onto an auxiliary Rex window (Settings, Diagnostics, About).
+    guard windowFitsSession(front, session: session, primaryHeight: primaryHeight) else {
+      pendingPair = nil
       return
     }
     if let p = pendingPair, p.0 == front.number, p.1 == session {
@@ -544,22 +573,42 @@ final class Tracker {
   }
 
   func window(for p: Panel, _ place: Placement, _ v: [String: Any], _ rexWins: [RexWindow], _ primaryHeight: CGFloat) -> RexWindow? {
+    func bestFitting(_ candidates: [RexWindow]) -> RexWindow? {
+      let scored = candidates.compactMap { w -> (RexWindow, Double)? in
+        guard let e = gridFitError(of: w, for: p, place: place, primaryHeight: primaryHeight) else { return nil }
+        return (w, e)
+      }.sorted { $0.1 < $1.1 }
+      guard let first = scored.first, first.1 <= Self.maxGridFitError else { return nil }
+      if scored.count > 1, scored[1].1 - first.1 <= 2 { return nil }
+      return first.0
+    }
+
     let label = v["label"] as? String ?? ""
     if !label.isEmpty, let w = rexWins.first(where: { !$0.name.isEmpty && ($0.name == label || $0.name.hasSuffix(" - \(label)")) }) {
       return w
     }
-    if let w = rexWins.first(where: { windowSession[$0.number] == p.session }) { return w }
+    if let w = rexWins.first(where: { windowSession[$0.number] == p.session }) {
+      if rexWins.count > 1,
+         let err = gridFitError(of: w, for: p, place: place, primaryHeight: primaryHeight),
+         err > Self.maxGridFitError,
+         let better = bestFitting(rexWins) {
+        windowSession.removeValue(forKey: w.number)
+        windowSession[better.number] = p.session
+        return better
+      }
+      return w
+    }
     guard p.session == focusedSession else { return nil }
     let free = rexWins.filter { windowSession[$0.number] == nil }
-    if free.count == 1 { return free[0] }
-    guard free.count > 1, let g = grids[p.id] else { return nil }
-    let ranked = free.map { ($0, score($0)) }.sorted { $0.1 < $1.1 }
-    return ranked[1].1 - ranked[0].1 > 2 ? ranked[0].0 : nil
-    func score(_ w: RexWindow) -> Double {
-      let body = Tracker.body(place.rect, floating: place.floating, in: w.bounds, insets).body
-      let s = Tracker.scale(at: w.bounds, primaryHeight: primaryHeight)
-      return abs(body.width - g.columns * g.cellWidth / s) + abs(body.height - g.rows * g.cellHeight / s)
+    if free.count == 1 {
+      let only = free[0]
+      if let err = gridFitError(of: only, for: p, place: place, primaryHeight: primaryHeight), err > Self.maxGridFitError {
+        return nil
+      }
+      return only
     }
+    guard free.count > 1 else { return nil }
+    return bestFitting(free)
   }
 
   static func body(_ frac: CGRect, floating: Bool, in b: CGRect, _ ins: Insets) -> (body: CGRect, radius: Double) {
