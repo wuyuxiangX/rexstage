@@ -419,21 +419,24 @@ enum Links {
       }.max { ($0["label"] as? String ?? "").count < ($1["label"] as? String ?? "").count }
       if let sid = match?["session_id"] as? String { return sid }
     }
-    return RexChrome.lastFocusedSession()
+    if let pref = RexChrome.lastFocusedSession() { return pref }
+    if let recent = App.shared.tracker.lastUserSession { return recent.session }
+    return nil
   }
 
   static func openInRex(_ url: URL) {
-    let origin = App.shared.tracker.consumeClickOrigin(for: url)
-    let c = config
-    App.shared.smartOpen(
-      url: url.absoluteString,
-      session: origin?.session,
-      anchorBlock: origin?.block,
-      newPane: c.linkTarget == "tab",
-      openInNewRexTab: c.linkTarget == "tab",
-      focus: true
-    ) { ok in
-      if !ok { DispatchQueue.main.async { forward(url) } }
+    App.shared.tracker.resolveClickOrigin(for: url) { origin in
+      let c = config
+      App.shared.smartOpen(
+        url: url.absoluteString,
+        session: origin?.session,
+        anchorBlock: origin?.block,
+        newPane: c.linkTarget == "tab",
+        openInNewRexTab: c.linkTarget == "tab",
+        focus: true
+      ) { ok in
+        if !ok { DispatchQueue.main.async { forward(url) } }
+      }
     }
   }
 
@@ -450,8 +453,9 @@ enum Links {
     let mods = NSEvent.modifierFlags.intersection([.option, .shift])
     let mode = config.openMode
     if mode == "ask" || !mods.isEmpty {
-      let origin = App.shared.tracker.consumeClickOrigin(for: url)
-      OpenWithHUD.shared.show(for: url, origin: origin)
+      App.shared.tracker.resolveClickOrigin(for: url) { origin in
+        OpenWithHUD.shared.show(for: url, origin: origin)
+      }
       return
     }
     if mode == "smart" {

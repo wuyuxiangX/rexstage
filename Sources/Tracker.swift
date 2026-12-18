@@ -2,7 +2,8 @@ import AppKit
 import CoreGraphics
 
 struct RexWindow { let number: Int; let name: String; let bounds: CGRect }
-struct ClickOrigin { let url: String; let canonical: String; let session: String; let block: String; let time: Date }
+struct ClickOrigin { let url: String; let canonical: String; let filePath: String; let session: String; let block: String; let time: Date }
+private struct ClickWaiter { let id: UUID; let url: URL; let wantCanonical: String; let wantPath: String; let deliver: (ClickOrigin?) -> Void }
 
 final class Tracker {
   var views: [String: [String: Any]] = [:]
@@ -19,6 +20,8 @@ final class Tracker {
   var eventsProcess: Process?
   var eventsBuffer = Data()
   var recentClicks: [ClickOrigin] = []
+  private var clickWaiters: [ClickWaiter] = []
+  var lastUserSession: (session: String, time: Date)?
   var rexWasActive = false
   var insets = RexChrome.read()
 
@@ -178,7 +181,7 @@ final class Tracker {
     if evType == "client_connected" || evType == "client_disconnected" || evType == "client_connection_changed" { return }
     let ep = ev["payload"] as? [String: Any] ?? [:]
 
-    // Track exact origin of terminal URL clicks for origin-locked opening.
+    // Track exact origin of terminal URL clicks for origin-locked opening (and wake any waiting LaunchServices open).
     if evType == "block_event" {
       if let name = ep["name"] as? String, name == "url_clicked",
          let bid = ep["block_id"] as? String,
@@ -186,12 +189,24 @@ final class Tracker {
          let rawURL = inner["url"] as? String, !rawURL.isEmpty {
         let now = Date()
         recentClicks.removeAll { now.timeIntervalSince($0.time) > 8.0 }
-        let canonical = StageTarget.canonicalKey(StageTarget.normalize(rawURL))
-        recentClicks.append(ClickOrigin(url: rawURL, canonical: canonical, session: sid, block: bid, time: now))
+        let norm = StageTarget.normalize(rawURL)
+        let canonical = StageTarget.canonicalKey(norm)
+        let filePath = (norm?.isFileURL == true) ? norm!.resolvingSymlinksInPath().standardizedFileURL.path : ""
+        let origin = ClickOrigin(url: rawURL, canonical: canonical, filePath: filePath, session: sid, block: bid, time: now)
+        lastUserSession = (session: sid, time: now)
+        if let wIdx = clickWaiters.firstIndex(where: { Self.clickMatches(origin, wantURL: $0.url, wantCanonical: $0.wantCanonical, wantPath: $0.wantPath) }) {
+          let waiter = clickWaiters.remove(at: wIdx)
+          waiter.deliver(origin)
+        } else {
+          recentClicks.append(origin)
+        }
       }
       return
     }
     if evType == "block_renamed" { return }
+    if evType == "active_window_changed" {
+      lastUserSession = (session: sid, time: Date())
+    }
 
     let sessionPanels = App.shared.panels.values.filter { $0.session == sid }
     if sessionPanels.isEmpty { return }
@@ -229,21 +244,54 @@ final class Tracker {
     }
   }
 
+  private static func normalizedFilePath(_ url: URL) -> String {
+    url.isFileURL ? url.resolvingSymlinksInPath().standardizedFileURL.path : ""
+  }
+
+  private static func clickMatches(_ c: ClickOrigin, wantURL: URL, wantCanonical: String, wantPath: String) -> Bool {
+    if !wantCanonical.isEmpty && c.canonical == wantCanonical { return true }
+    if c.url == wantURL.absoluteString { return true }
+    // macOS LaunchServices strips `#L...` fragments from `file://` URLs; match on resolved file path too.
+    if !wantPath.isEmpty && !c.filePath.isEmpty && c.filePath == wantPath { return true }
+    return false
+  }
+
   func hasClickOrigin(for url: URL) -> Bool {
     let now = Date()
     recentClicks.removeAll { now.timeIntervalSince($0.time) > 8.0 }
     let want = StageTarget.canonicalKey(url)
-    return recentClicks.contains { $0.canonical == want || $0.url == url.absoluteString }
+    let wantPath = Self.normalizedFilePath(url)
+    return recentClicks.contains { Self.clickMatches($0, wantURL: url, wantCanonical: want, wantPath: wantPath) }
   }
 
   func consumeClickOrigin(for url: URL) -> ClickOrigin? {
     let now = Date()
     recentClicks.removeAll { now.timeIntervalSince($0.time) > 8.0 }
     let want = StageTarget.canonicalKey(url)
-    if let idx = recentClicks.lastIndex(where: { $0.canonical == want || $0.url == url.absoluteString }) {
+    let wantPath = Self.normalizedFilePath(url)
+    if let idx = recentClicks.lastIndex(where: { Self.clickMatches($0, wantURL: url, wantCanonical: want, wantPath: wantPath) }) {
       return recentClicks.remove(at: idx)
     }
     return nil
+  }
+
+  /// Resolves the exact terminal `(session, block)` that emitted `url_clicked`, waiting briefly if
+  /// macOS LaunchServices delivered the open event a few milliseconds ahead of the `rex events` pipe.
+  func resolveClickOrigin(for url: URL, timeout: TimeInterval = 0.14, done: @escaping (ClickOrigin?) -> Void) {
+    if let hit = consumeClickOrigin(for: url) {
+      done(hit)
+      return
+    }
+    let waiterID = UUID()
+    let want = StageTarget.canonicalKey(url)
+    let wantPath = Self.normalizedFilePath(url)
+    let waiter = ClickWaiter(id: waiterID, url: url, wantCanonical: want, wantPath: wantPath, deliver: done)
+    clickWaiters.append(waiter)
+    DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
+      guard let self, let idx = self.clickWaiters.firstIndex(where: { $0.id == waiterID }) else { return }
+      let expired = self.clickWaiters.remove(at: idx)
+      expired.deliver(self.consumeClickOrigin(for: url))
+    }
   }
 
   func refreshAll() {

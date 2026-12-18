@@ -35,6 +35,7 @@ final class App: NSObject, NSApplicationDelegate {
 
   @objc func handleURLEvent(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
     guard let raw = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue, let url = URL(string: raw) else { return }
+    if isDuplicateAppleEvent(url) { return }
     let o = eventOrigin(event)
     let hasClickOrigin = tracker.hasClickOrigin(for: url)
     log("link from \(o.sender.isEmpty ? "pid \(o.pid)" : o.sender) (front: \(o.front)): \(url.absoluteString)")
@@ -51,6 +52,7 @@ final class App: NSObject, NSApplicationDelegate {
     let senderIsRex = o.sender.hasPrefix("com.superlogical.rex")
     var rexURLs: [URL] = []
     for url in urls {
+      if isDuplicateAppleEvent(url) { continue }
       if senderIsRex || tracker.hasClickOrigin(for: url) {
         rexURLs.append(url)
       } else {
@@ -180,7 +182,29 @@ final class App: NSObject, NSApplicationDelegate {
     return false
   }
 
-  var pendingOpens: [(key: String, time: Date)] = []
+  struct InFlightSplit {
+    let session: String
+    let windowID: String
+    var blockID: String?
+    var primaryCanon: String
+    var queuedURLs: [String]
+    var wantFocus: Bool
+    var startedAt: Date
+  }
+
+  /// Tracks in-flight splits per `(session|windowID)` so rapid or duplicate clicks never spawn a second Stage pane.
+  var inFlightSplits: [String: InFlightSplit] = [:]
+  private var recentAppleEvents: [(key: String, time: Date)] = []
+
+  private func isDuplicateAppleEvent(_ url: URL) -> Bool {
+    let now = Date()
+    recentAppleEvents.removeAll { now.timeIntervalSince($0.time) > 0.35 }
+    let key = StageTarget.canonicalKey(url)
+    guard !key.isEmpty else { return false }
+    if recentAppleEvents.contains(where: { $0.key == key }) { return true }
+    recentAppleEvents.append((key: key, time: now))
+    return false
+  }
 
   func findPanel(session: String, windowID: String) -> Panel? {
     let candidates = panels.values.filter { p in
@@ -235,29 +259,58 @@ final class App: NSObject, NSApplicationDelegate {
         return
       }
 
-      // Guard against duplicate splits from rapid double-clicks before first pane finishes registering.
+      // Guard against duplicate splits in the same Rex Tab while the first Stage pane is still starting up.
       let now = Date()
-      self.pendingOpens.removeAll { now.timeIntervalSince($0.time) > 1.8 }
+      self.inFlightSplits = self.inFlightSplits.filter { now.timeIntervalSince($0.value.startedAt) <= 6.0 }
       let canon = StageTarget.canonicalKey(StageTarget.normalize(url))
-      let dedupKey = "\(sid)|\(targetWID)|\(canon)"
-      let trackPending = !newPane && !canon.isEmpty
-      if trackPending && self.pendingOpens.contains(where: { $0.key == dedupKey }) {
+      let slotKey = "\(sid)|\(targetWID)"
+      let wantFocus = shouldFocus && isActiveWindow
+
+      if !newPane && !openInNewRexTab, var pending = self.inFlightSplits[slotKey] {
+        let alreadyQueued = (!canon.isEmpty && pending.primaryCanon == canon)
+          || pending.queuedURLs.contains { StageTarget.canonicalKey(StageTarget.normalize($0)) == canon }
+        if !alreadyQueued && !url.isEmpty {
+          pending.queuedURLs.append(url)
+        }
+        if wantFocus { pending.wantFocus = true }
+        self.inFlightSplits[slotKey] = pending
         done(true)
         return
       }
-      if trackPending { self.pendingOpens.append((key: dedupKey, time: now)) }
+
+      if !newPane && !openInNewRexTab {
+        self.inFlightSplits[slotKey] = InFlightSplit(
+          session: sid,
+          windowID: targetWID,
+          blockID: nil,
+          primaryCanon: canon,
+          queuedURLs: [],
+          wantFocus: wantFocus,
+          startedAt: now
+        )
+      }
 
       let pane = Self.paneBinaryPath
-      let wantFocus = shouldFocus && isActiveWindow
       Rex.queue.async {
         var args = openInNewRexTab ? ["run", "-s", sid] : ["split", "-s", sid, "--split=right"]
         if !openInNewRexTab, let ab = anchorBlock, !ab.isEmpty { args += ["-b", ab] }
-        args += ["--shell=none", "--label", "stage", "--focus=\(wantFocus ? "true" : "false")",
+        args += ["--shell=none", "--label", "stage", "--json", "--focus=\(wantFocus ? "true" : "false")",
                  "--", "env", "REXSTAGE_FOCUS=\(wantFocus ? "true" : "false")", pane, url]
-        let ok = Rex.run(args) != nil
+        let outData = Rex.run(args)
+        let ok = (outData != nil)
+        let createdBlockID: String? = outData
+          .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+          .flatMap { ($0["block_ids"] as? [String])?.first }
         DispatchQueue.main.async {
-          if !ok && trackPending {
-            self.pendingOpens.removeAll { $0.key == dedupKey }
+          if !newPane && !openInNewRexTab {
+            if ok {
+              if var pending = self.inFlightSplits[slotKey] {
+                pending.blockID = createdBlockID
+                self.inFlightSplits[slotKey] = pending
+              }
+            } else {
+              self.inFlightSplits.removeValue(forKey: slotKey)
+            }
           }
           done(ok)
         }
@@ -371,7 +424,8 @@ final class App: NSObject, NSApplicationDelegate {
       let reqSession = (input["session"] as? String).flatMap { $0.isEmpty ? nil : $0 }
       let reqBlock = (input["block"] as? String).flatMap { $0.isEmpty ? nil : $0 }
       let origin: ClickOrigin? = reqSession.map {
-        ClickOrigin(url: url.absoluteString, canonical: StageTarget.canonicalKey(url), session: $0, block: reqBlock ?? "", time: Date())
+        let fp = url.isFileURL ? url.resolvingSymlinksInPath().standardizedFileURL.path : ""
+        return ClickOrigin(url: url.absoluteString, canonical: StageTarget.canonicalKey(url), filePath: fp, session: $0, block: reqBlock ?? "", time: Date())
       }
       OpenWithHUD.shared.show(for: url, origin: origin)
       return ok(["shown": true, "target": StageTarget.from(url: url).displayPath])
@@ -398,6 +452,13 @@ final class App: NSObject, NSApplicationDelegate {
       if let p = panels[id] { return ok(p.info()) }
       let p = Panel(id: id, session: session)
       panels[id] = p
+      // Immediately wire `windowID` and flush any extra URLs queued while this split was booting.
+      var matchedInFlight: InFlightSplit?
+      if let key = inFlightSplits.first(where: { $0.value.blockID == id })?.key
+          ?? inFlightSplits.first(where: { $0.value.session == session && $0.value.blockID == nil })?.key {
+        matchedInFlight = inFlightSplits.removeValue(forKey: key)
+        if let wid = matchedInFlight?.windowID, !wid.isEmpty { p.windowID = wid }
+      }
       tracker.updateTimers()
       tracker.refresh(session)
       let reqURL = input["url"] as? String ?? ""
@@ -411,7 +472,10 @@ final class App: NSObject, NSApplicationDelegate {
         if !reqURL.isEmpty { p.load(reqURL) }
         log("pane \(id.suffix(6)) registered")
       }
-      if input["focus"] as? Bool == true {
+      if let extra = matchedInFlight?.queuedURLs, !extra.isEmpty {
+        for u in extra { p.openOrFocusURL(u) }
+      }
+      if (input["focus"] as? Bool == true) || (matchedInFlight?.wantFocus == true) {
         p.focusURLWhenShown = p.activeTabOrNil?.isBlank ?? true
         self.focus(p)
       }
