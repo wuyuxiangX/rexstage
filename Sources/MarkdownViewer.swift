@@ -324,31 +324,65 @@ enum MarkdownViewer {
         .toc-l2 { padding-left: 16px; }
         .toc-l3 { padding-left: 26px; font-size: 12px; }
 
-        /* Image & Mermaid Click-to-Lightbox */
+        /* Image & Mermaid Click-to-Lightbox (Zoom + Pan) */
+        .mermaid-box { cursor: zoom-in; }
+        article img:not([width]) { cursor: zoom-in; }
         #rex-lightbox {
           position: fixed; inset: 0; z-index: 60;
-          background: rgba(8, 10, 15, 0.84);
+          background: rgba(8, 10, 15, 0.86);
           -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
-          display: flex; align-items: center; justify-content: center;
-          padding: 28px; cursor: zoom-out;
-          opacity: 0; pointer-events: none; transition: opacity 200ms var(--ease);
+          overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none;
+          opacity: 0; pointer-events: none; transition: opacity 180ms var(--ease);
         }
         #rex-lightbox.open { opacity: 1; pointer-events: auto; }
+        #rex-lb-canvas {
+          position: absolute; inset: 0; overflow: hidden; cursor: grab;
+        }
+        #rex-lb-canvas.dragging { cursor: grabbing; }
         #rex-lb-stage {
-          max-width: 94vw; max-height: 90vh; overflow: auto;
+          position: absolute; top: 0; left: 0;
+          transform-origin: 0 0;
           border-radius: 12px; box-shadow: 0 24px 72px rgba(0, 0, 0, 0.55);
-          transform: scale(0.95); transition: transform 220ms var(--ease);
-          background: var(--bg); padding: 12px;
+          background: var(--bg); padding: 18px;
+          pointer-events: none;
         }
-        #rex-lightbox.open #rex-lb-stage { transform: scale(1); }
-        #rex-lb-stage img { display: block; max-width: 90vw; max-height: 84vh; width: auto; height: auto; border: none; cursor: zoom-in; }
-        #rex-lb-stage img.zoomed { max-width: none; max-height: none; cursor: zoom-out; }
-        #rex-lb-stage svg { display: block; max-width: 88vw; max-height: 82vh; width: auto; height: auto; }
+        #rex-lb-stage.is-img { padding: 8px; }
+        #rex-lb-stage img, #rex-lb-stage svg {
+          display: block; max-width: none !important; max-height: none !important;
+          border: none; -webkit-user-drag: none;
+        }
         #rex-lb-close {
-          position: fixed; top: 14px; right: 16px; width: 32px; height: 32px; border-radius: 50%;
-          border: 1px solid rgba(255,255,255,0.16); background: rgba(20,24,32,0.75); color: #fff;
-          cursor: pointer; display: grid; place-items: center; font-size: 16px;
+          position: fixed; top: 14px; right: 16px; z-index: 62;
+          width: 34px; height: 34px; border-radius: 50%;
+          border: 1px solid rgba(255,255,255,0.18); background: rgba(20,24,32,0.78); color: #fff;
+          -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+          cursor: pointer; display: grid; place-items: center; font-size: 18px; line-height: 1;
+          transition: background-color 140ms ease, transform 140ms ease;
         }
+        #rex-lb-close:hover { background: rgba(38,44,58,0.92); transform: scale(1.06); }
+        #rex-lb-hud {
+          position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 62;
+          display: inline-flex; align-items: center; gap: 2px;
+          padding: 4px; border-radius: 14px;
+          background: rgba(22, 25, 34, 0.84); border: 1px solid rgba(255, 255, 255, 0.14);
+          box-shadow: 0 12px 34px rgba(0, 0, 0, 0.45);
+          -webkit-backdrop-filter: blur(20px) saturate(160%); backdrop-filter: blur(20px) saturate(160%);
+          color: #eef1f7;
+        }
+        .lb-btn {
+          border: none; background: transparent; color: inherit;
+          height: 30px; min-width: 30px; padding: 0 8px; border-radius: 10px;
+          display: inline-flex; align-items: center; justify-content: center;
+          font-size: 12px; font-weight: 550; font-family: inherit; cursor: pointer;
+          transition: background-color 130ms ease, transform 120ms ease;
+        }
+        .lb-btn:hover { background: rgba(255, 255, 255, 0.12); }
+        .lb-btn:active { transform: scale(0.94); }
+        #rex-lb-pct {
+          min-width: 52px; font-family: ui-monospace, "SF Mono", Menlo, monospace;
+          font-size: 11.5px; font-variant-numeric: tabular-nums;
+        }
+        .lb-sep { width: 1px; height: 16px; background: rgba(255, 255, 255, 0.14); margin: 0 2px; }
 
         #rex-toast {
           position: fixed; bottom: 14px; right: 16px; z-index: 40;
@@ -385,8 +419,18 @@ enum MarkdownViewer {
       <nav id="rex-toc-drawer"></nav>
       <aside id="rex-toc-rail" aria-label="On this page"></aside>
       <div id="rex-lightbox" role="dialog" aria-label="Media preview">
-        <button id="rex-lb-close" aria-label="Close">×</button>
-        <div id="rex-lb-stage"></div>
+        <button id="rex-lb-close" aria-label="Close" title="Close (Esc)">×</button>
+        <div id="rex-lb-canvas">
+          <div id="rex-lb-stage"></div>
+        </div>
+        <div id="rex-lb-hud" role="toolbar" aria-label="Zoom controls">
+          <button class="lb-btn" id="rex-lb-out" title="Zoom out (-)">−</button>
+          <button class="lb-btn" id="rex-lb-pct" title="Toggle Fit / 100% (Space)">100%</button>
+          <button class="lb-btn" id="rex-lb-in" title="Zoom in (+)">+</button>
+          <span class="lb-sep"></span>
+          <button class="lb-btn" id="rex-lb-fit" title="Fit to window (0)">Fit</button>
+          <button class="lb-btn" id="rex-lb-actual" title="Actual size 1:1 (1)">1:1</button>
+        </div>
       </div>
       <main id="rex-page">
         <div id="rex-frontmatter"></div>
@@ -404,7 +448,9 @@ enum MarkdownViewer {
         const tocDrawer = document.getElementById('rex-toc-drawer');
         const tocRail = document.getElementById('rex-toc-rail');
         const lightbox = document.getElementById('rex-lightbox');
+        const lbCanvas = document.getElementById('rex-lb-canvas');
         const lbStage = document.getElementById('rex-lb-stage');
+        const lbPct = document.getElementById('rex-lb-pct');
         const toastEl = document.getElementById('rex-toast');
 
         const mermaidCache = new Map();
@@ -1068,22 +1114,164 @@ enum MarkdownViewer {
           };
         };
 
-        // Intercept clicks on links, images, and Mermaid diagrams
-        function openLightbox(node) {
+        // Interactive Zoom & Pan Lightbox for Mermaid diagrams and inline images (mouse, trackpad & touch pinch)
+        const lb = { scale: 1, tx: 0, ty: 0, cardW: 0, cardH: 0, fitMode: true, drag: null, pinch: null, pointers: new Map(), moved: false };
+        const lbClamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+        function lbApply() {
+          lbStage.style.transform = `translate(${lb.tx.toFixed(1)}px, ${lb.ty.toFixed(1)}px) scale(${lb.scale})`;
+          lbPct.textContent = Math.round(lb.scale * 100) + '%';
+        }
+        function lbMeasureCard() {
+          const prev = lbStage.style.transform;
+          lbStage.style.transform = 'none';
+          lb.cardW = lbStage.offsetWidth || 100;
+          lb.cardH = lbStage.offsetHeight || 100;
+          lbStage.style.transform = prev;
+        }
+        function lbFit() {
+          if (!lb.cardW || !lb.cardH) return;
+          const vw = lbCanvas.clientWidth || window.innerWidth;
+          const vh = lbCanvas.clientHeight || window.innerHeight;
+          const s = Math.min((vw - 64) / lb.cardW, (vh - 110) / lb.cardH, 1);
+          lb.scale = lbClamp(s > 0 ? s : 1, 0.08, 12);
+          lb.tx = (vw - lb.cardW * lb.scale) / 2;
+          lb.ty = (vh - lb.cardH * lb.scale) / 2 - 12;
+          lb.fitMode = true;
+          lbApply();
+        }
+        function lbSetScaleAt(nextScale, mx, my) {
+          const next = lbClamp(nextScale, 0.08, 12);
+          const ratio = next / lb.scale;
+          lb.tx = mx - (mx - lb.tx) * ratio;
+          lb.ty = my - (my - lb.ty) * ratio;
+          lb.scale = next;
+          lb.fitMode = false;
+          lbApply();
+        }
+        function lbActual(mx, my) {
+          const vw = lbCanvas.clientWidth || window.innerWidth;
+          const vh = lbCanvas.clientHeight || window.innerHeight;
+          const target = Math.abs(lb.scale - 1) < 0.06 ? 1.8 : 1;
+          if (typeof mx === 'number' && typeof my === 'number') {
+            lbSetScaleAt(target, mx, my);
+          } else {
+            lb.scale = target;
+            lb.tx = (vw - lb.cardW * lb.scale) / 2;
+            lb.ty = (vh - lb.cardH * lb.scale) / 2 - 12;
+            lb.fitMode = false;
+            lbApply();
+          }
+        }
+        function openLightbox(node, isImg) {
           clearTimeout(lbClearTimer);
           lbStage.textContent = '';
+          lbStage.classList.toggle('is-img', Boolean(isImg));
           lbStage.appendChild(node);
           lightbox.classList.add('open');
+          requestAnimationFrame(() => {
+            lbMeasureCard();
+            lbFit();
+          });
         }
         function closeLightbox() {
           lightbox.classList.remove('open');
+          lb.drag = null;
+          lb.pinch = null;
+          lb.pointers.clear();
+          lbCanvas.classList.remove('dragging');
           clearTimeout(lbClearTimer);
           lbClearTimer = setTimeout(() => {
             if (!lightbox.classList.contains('open')) lbStage.textContent = '';
           }, 220);
         }
-        lightbox.addEventListener('click', e => {
-          if (e.target === lightbox || e.target.id === 'rex-lb-close') closeLightbox();
+
+        document.getElementById('rex-lb-close').onclick = closeLightbox;
+        document.getElementById('rex-lb-in').onclick = () => lbSetScaleAt(lb.scale * 1.25, lbCanvas.clientWidth / 2, lbCanvas.clientHeight / 2);
+        document.getElementById('rex-lb-out').onclick = () => lbSetScaleAt(lb.scale * 0.8, lbCanvas.clientWidth / 2, lbCanvas.clientHeight / 2);
+        document.getElementById('rex-lb-fit').onclick = lbFit;
+        document.getElementById('rex-lb-actual').onclick = () => lbActual();
+        lbPct.onclick = () => { if (lb.fitMode) lbActual(); else lbFit(); };
+
+        lbCanvas.addEventListener('pointerdown', e => {
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+          lb.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          lbCanvas.setPointerCapture(e.pointerId);
+          if (lb.pointers.size === 1) {
+            lb.drag = { x: e.clientX, y: e.clientY, tx: lb.tx, ty: lb.ty };
+            lb.pinch = null;
+            lb.moved = false;
+            lbCanvas.classList.add('dragging');
+          } else if (lb.pointers.size === 2) {
+            const [p1, p2] = Array.from(lb.pointers.values());
+            lb.drag = null;
+            lb.moved = true;
+            lb.pinch = {
+              dist: Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1,
+              midX: (p1.x + p2.x) / 2,
+              midY: (p1.y + p2.y) / 2,
+              scale: lb.scale,
+              tx: lb.tx,
+              ty: lb.ty,
+            };
+          }
+        });
+        lbCanvas.addEventListener('pointermove', e => {
+          if (!lb.pointers.has(e.pointerId)) return;
+          lb.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (lb.pinch && lb.pointers.size === 2) {
+            const [p1, p2] = Array.from(lb.pointers.values());
+            const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1;
+            const midX = (p1.x + p2.x) / 2;
+            const midY = (p1.y + p2.y) / 2;
+            const next = lbClamp(lb.pinch.scale * (dist / lb.pinch.dist), 0.08, 12);
+            const ratio = next / lb.pinch.scale;
+            lb.scale = next;
+            lb.tx = midX - (lb.pinch.midX - lb.pinch.tx) * ratio;
+            lb.ty = midY - (lb.pinch.midY - lb.pinch.ty) * ratio;
+            lb.fitMode = false;
+            lbApply();
+            return;
+          }
+          if (!lb.drag) return;
+          const dx = e.clientX - lb.drag.x;
+          const dy = e.clientY - lb.drag.y;
+          if (Math.hypot(dx, dy) > 4) lb.moved = true;
+          lb.tx = lb.drag.tx + dx;
+          lb.ty = lb.drag.ty + dy;
+          lb.fitMode = false;
+          lbApply();
+        });
+        function endLbDrag(e) {
+          if (!lb.pointers.has(e.pointerId)) return;
+          lb.pointers.delete(e.pointerId);
+          try { lbCanvas.releasePointerCapture(e.pointerId); } catch {}
+          if (lb.pointers.size < 2) lb.pinch = null;
+          if (lb.pointers.size === 0) {
+            const wasMoved = lb.moved;
+            lb.drag = null;
+            lbCanvas.classList.remove('dragging');
+            if (!wasMoved) {
+              const r = lbStage.getBoundingClientRect();
+              const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+              if (!inside) closeLightbox();
+            }
+          }
+        }
+        lbCanvas.addEventListener('pointerup', endLbDrag);
+        lbCanvas.addEventListener('pointercancel', endLbDrag);
+        lbCanvas.addEventListener('dblclick', e => {
+          e.preventDefault();
+          if (lb.fitMode) lbActual(e.clientX, e.clientY); else lbFit();
+        });
+        lbCanvas.addEventListener('wheel', e => {
+          e.preventDefault();
+          const dy = e.deltaMode === 1 ? e.deltaY * 16 : (e.deltaMode === 2 ? e.deltaY * window.innerHeight : e.deltaY);
+          const intensity = e.ctrlKey ? 0.012 : 0.0028;
+          lbSetScaleAt(lb.scale * Math.exp(-dy * intensity), e.clientX, e.clientY);
+        }, { passive: false });
+        window.addEventListener('resize', () => {
+          if (lightbox.classList.contains('open') && lb.fitMode) lbFit();
         });
 
         contentEl.addEventListener('click', e => {
@@ -1147,18 +1335,39 @@ enum MarkdownViewer {
             const clone = document.createElement('img');
             clone.src = clickedImg.src;
             clone.alt = clickedImg.alt || '';
-            clone.onclick = ev => { ev.stopPropagation(); clone.classList.toggle('zoomed'); };
-            openLightbox(clone);
+            const sizeImg = () => {
+              const w = clone.naturalWidth || clickedImg.naturalWidth || clickedImg.clientWidth || 600;
+              const h = clone.naturalHeight || clickedImg.naturalHeight || clickedImg.clientHeight || 400;
+              clone.style.width = w + 'px';
+              clone.style.height = h + 'px';
+              lbMeasureCard();
+              lbFit();
+            };
+            clone.onload = sizeImg;
+            openLightbox(clone, true);
+            if (clone.complete && clone.naturalWidth) sizeImg();
             return;
           }
 
-          // Click-to-Lightbox on rendered Mermaid diagrams
+          // Click-to-Lightbox on rendered Mermaid diagrams (true vector intrinsic size for crisp zooming)
           const mBox = e.target.closest('.mermaid-box');
           const mSvg = mBox && mBox.querySelector('svg');
           if (mSvg) {
             const clone = mSvg.cloneNode(true);
-            clone.style.minWidth = 'min(76vw, 900px)';
-            openLightbox(clone);
+            let w = 0, h = 0;
+            const vb = mSvg.viewBox && mSvg.viewBox.baseVal;
+            if (vb && vb.width > 0 && vb.height > 0) {
+              w = vb.width; h = vb.height;
+            } else {
+              const rect = mSvg.getBoundingClientRect();
+              w = rect.width || 900; h = rect.height || 500;
+            }
+            clone.removeAttribute('style');
+            clone.setAttribute('width', String(Math.ceil(w)));
+            clone.setAttribute('height', String(Math.ceil(h)));
+            clone.style.width = Math.ceil(w) + 'px';
+            clone.style.height = Math.ceil(h) + 'px';
+            openLightbox(clone, false);
           }
         });
 
@@ -1191,8 +1400,20 @@ enum MarkdownViewer {
 
         window.addEventListener('keydown', e => {
           if (e.metaKey || e.ctrlKey || e.altKey) return;
-          if (e.key === 'Escape' && lightbox.classList.contains('open')) {
-            e.preventDefault(); closeLightbox(); return;
+          if (lightbox.classList.contains('open')) {
+            switch (e.key) {
+              case 'Escape': e.preventDefault(); closeLightbox(); return;
+              case '+': case '=': e.preventDefault(); lbSetScaleAt(lb.scale * 1.25, lbCanvas.clientWidth / 2, lbCanvas.clientHeight / 2); return;
+              case '-': e.preventDefault(); lbSetScaleAt(lb.scale * 0.8, lbCanvas.clientWidth / 2, lbCanvas.clientHeight / 2); return;
+              case '0': e.preventDefault(); lbFit(); return;
+              case '1': e.preventDefault(); lbActual(); return;
+              case ' ': e.preventDefault(); if (lb.fitMode) lbActual(); else lbFit(); return;
+              case 'ArrowLeft': e.preventDefault(); lb.tx += 80; lb.fitMode = false; lbApply(); return;
+              case 'ArrowRight': e.preventDefault(); lb.tx -= 80; lb.fitMode = false; lbApply(); return;
+              case 'ArrowUp': e.preventDefault(); lb.ty += 80; lb.fitMode = false; lbApply(); return;
+              case 'ArrowDown': e.preventDefault(); lb.ty -= 80; lb.fitMode = false; lbApply(); return;
+            }
+            return;
           }
           if ((e.key === 't' || e.key === 'T') && tocToggle.offsetParent !== null) {
             e.preventDefault();
