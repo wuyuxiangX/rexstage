@@ -408,8 +408,19 @@ final class App: NSObject, NSApplicationDelegate {
       if next.rexBin != prevBin { Rex.checkVersion() }
       return ok(["open_mode": next.openMode, "background_open": next.backgroundOpen, "config_error": orNull(next.configError)])
     case "/remote":
-      let p = resolve(input["id"])
       let hub = MediaServer.shared.remoteHubURL()
+      if let rawTarget = input["target"] as? String, !rawTarget.isEmpty,
+         let url = StageTarget.normalize(rawTarget) {
+        if url.isFileURL {
+          guard let vp = MediaServer.shared.remoteViewPath(forFileURL: url) else {
+            return fail("cannot preview file remotely: \(url.path)")
+          }
+          let direct = "http://127.0.0.1:\(server.boundPort)\(vp)"
+          return ok(["remote_url": direct, "hub_url": hub, "target": url.path, "panels": panels.count])
+        }
+        return ok(["remote_url": url.absoluteString, "hub_url": hub, "target": url.absoluteString, "panels": panels.count])
+      }
+      let p = resolve(input["id"])
       let remoteURL = p.map { MediaServer.shared.remoteHubURL(paneID: $0.id) } ?? hub
       return ok(["remote_url": remoteURL, "hub_url": hub, "pane_id": p?.id ?? "", "panels": panels.count])
     case "/mode":

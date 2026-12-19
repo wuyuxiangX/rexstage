@@ -119,6 +119,24 @@ function M.setup(opts)
   }
 
   rex.action{
+    name = "rexstage_remote",
+    title = "Stage: Open Remote Hub",
+    description = "Open RexStage Remote Hub on your iPad, iPhone, or remote Mac (all Stage tabs + Tab deliverables + Inbox).",
+    category = "Stage",
+    keywords = "stage remote hub mobile ipad iphone preview md markdown html shelf inbox",
+    run = function(ctx)
+      local res = rex.exec({ CLI, "remote" }, { timeout = 15 })
+      if res and res.code ~= 0 and res.stderr and res.stderr ~= "" then
+        rex.ui.pick{
+          title = "打开 Remote Hub 失败",
+          placeholder = "按 Esc 关闭",
+          items = { { id = "err", title = res.stderr:match("^[^\n]+") or "rexstage remote failed", subtitle = "检查远端 Rex 设置 → General → Remote Control" } },
+        }
+      end
+    end,
+  }
+
+  rex.action{
     name = "rexstage_open_with",
     title = "Stage: Open Link or File With…",
     description = "Raycast-style picker for links & files in this terminal pane (RexStage vs Default App vs Finder).",
@@ -185,6 +203,11 @@ function M.setup(opts)
           subtitle = "复用当前 Rex Tab 多 Tab 分屏 · 支持实时热更新",
         },
         {
+          id = "remote",
+          title = "推送到远端设备预览（iPad / iPhone / Remote Mac）",
+          subtitle = "走 Rex 加密端口转发直接打开渲染页（支持 MD / HTML / 图 / 视频 / PDF）",
+        },
+        {
           id = "stage_new",
           title = "在 RexStage 新开独立分屏打开",
           subtitle = "并排对照预览",
@@ -222,6 +245,8 @@ function M.setup(opts)
         if how == "stage_new" then table.insert(open_argv, "--new-pane") end
         table.insert(open_argv, chosen)
         rex.exec(open_argv, { timeout = 15 })
+      elseif how == "remote" then
+        rex.exec({ CLI, "remote", chosen }, { timeout = 15 })
       elseif how == "default" then
         rex.exec({ CLI, "open-external", chosen }, { timeout = 5 })
       elseif how == "finder" then

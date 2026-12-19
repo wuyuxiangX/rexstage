@@ -142,21 +142,22 @@ Options:
 EOF
     ;;
     remote) cat <<'EOF'
-Open RexStage Remote Hub on your iPhone, iPad, or remote Mac via Rex's built-in
-encrypted localhost port forwarding (`rex open`).
+Open RexStage Remote Hub (or a specific local file/URL directly) on your iPhone,
+iPad, or remote Mac via Rex's built-in encrypted localhost port forwarding (`rex open`).
 
 Remote Hub gives read-only access to all open Stage tabs (Markdown, Mermaid,
-KaTeX, Images + Elastic Diff, HTTP 206 Video, Audio, PDF, local HTML) and your
-rex-shelf background auto-captured Inbox. The control plane remains locked to
-127.0.0.1 and is never exposed.
+KaTeX, Images + Elastic Diff, HTTP 206 Video, Audio, PDF, local HTML), your
+Tab-pinned deliverables, and your background auto-captured Inbox. The control
+plane remains locked to 127.0.0.1 and is never exposed.
 
 Examples:
-  rexstage remote                    # open on the current Rex client (e.g. iPhone)
+  rexstage remote                    # open Remote Hub on the connected remote device
+  rexstage remote ./design.md        # push a specific Markdown/HTML/image file to remote device
   rexstage remote -C iPhone          # push straight to your connected iPhone
   rexstage remote --url-only         # print the forwarded localhost URL
 
 Usage:
-  rexstage remote [flags]
+  rexstage remote [TARGET] [flags]
 
 Options:
   -b, --block BLOCK     focus a specific stage pane initially
@@ -1011,7 +1012,7 @@ case "$cmd" in
 
   remote)
     cmd=remote
-    block="" client="" url_only=0 json=0
+    block="" client="" url_only=0 json=0 target_arg=""
     while [ $# -gt 0 ]; do
       case "$1" in
         -b|--block) need $# "$1"; block="$2"; shift 2 ;;
@@ -1019,11 +1020,13 @@ case "$cmd" in
         --url-only) url_only=1; shift ;;
         --json) json=1; shift ;;
         -h|--help) help_cmd remote; exit 0 ;;
-        *) die "unknown argument: $1" ;;
+        -*) die "unknown argument: $1" ;;
+        *) [ -z "$target_arg" ] || die "unexpected argument: $1"; target_arg="$1"; shift ;;
       esac
     done
+    [ -n "$target_arg" ] && target_arg="$(resolve_target "$target_arg")"
     ensure_app
-    out="$(api /remote "$(jq -nc --arg id "$block" '{id:$id}')")"
+    out="$(api /remote "$(jq -nc --arg id "$block" --arg t "$target_arg" '{id:$id, target:$t}')")"
     if [ "$json" = 1 ]; then
       jq . <<<"$out"
       exit 0

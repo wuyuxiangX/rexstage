@@ -70,10 +70,11 @@ enum Viewers {
     }
     function createChromeWaker(canIdle, enabled, delayMs = 2200) {
       let timer = null;
+      const touchOnly = Boolean(window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches);
       return () => {
         document.body.classList.remove('idle');
         clearTimeout(timer);
-        if (!enabled) return;
+        if (!enabled || touchOnly) return;
         timer = setTimeout(() => {
           if (canIdle()) document.body.classList.add('idle');
         }, delayMs);

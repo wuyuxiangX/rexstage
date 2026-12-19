@@ -108,7 +108,7 @@ final class MediaServer {
   func mountRootForMarkdown(_ fileURL: URL) -> (mountID: String, relPath: String) {
     let canonicalFile = fileURL.resolvingSymlinksInPath().standardizedFileURL
     let parent = canonicalFile.deletingLastPathComponent()
-    if Self.isUnsafeDirectoryMount(parent) {
+    if Self.isUnsafeDirectoryMount(parent) || canonicalFile.lastPathComponent.hasPrefix(".") {
       return (mountFile(canonicalFile), canonicalFile.lastPathComponent)
     }
     let homePath = FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().standardizedFileURL.path
@@ -121,6 +121,9 @@ final class MediaServer {
         root = cur
         break
       }
+      // Do not ascend across a dot-directory (e.g. `.agents`, `.claude`, `.github`) because
+      // `resolveSubpath(..., allowHidden: false)` blocks hidden path segments under directory mounts.
+      if cur.lastPathComponent.hasPrefix(".") { break }
       let up = cur.deletingLastPathComponent()
       if up.path == cur.path { break }
       cur = up
@@ -190,7 +193,7 @@ final class MediaServer {
     remotePathMounts[key] = (mid, relPath)
     remoteMountOrder.removeAll { $0 == key }
     remoteMountOrder.append(key)
-    while remoteMountOrder.count > 64 {
+    while remoteMountOrder.count > 160 {
       let evict = remoteMountOrder.removeFirst()
       if let old = remotePathMounts.removeValue(forKey: evict) {
         mounts.removeValue(forKey: old.mountID)

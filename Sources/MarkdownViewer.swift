@@ -256,6 +256,9 @@ enum MarkdownViewer {
           opacity: 0.42; transition: opacity 180ms ease;
         }
         #rex-md-dock:hover, #rex-md-dock.pinned { opacity: 1; }
+        @media (hover: none), (pointer: coarse) {
+          #rex-md-dock { opacity: 0.92; }
+        }
         .dock-sep { width: 1px; height: 14px; background: var(--border); margin: 0 2px; }
         .dock-btn {
           border: none; background: transparent; color: var(--muted);
@@ -1322,7 +1325,11 @@ enum MarkdownViewer {
                   if (/\\.(md|markdown|mdx|mmd|mermaid)$/i.test(dest)) {
                     dest = dest.replace(/^(\\/m\\/[^/]+)\\/file\\//, '$1/view/md/');
                   }
-                  window.location.href = dest;
+                  if (window.parent && window.parent !== window) {
+                    window.parent.postMessage({ type: 'rexstage:navigate', path: dest }, location.origin);
+                  } else {
+                    window.location.href = dest;
+                  }
                 }
               } catch {}
             }

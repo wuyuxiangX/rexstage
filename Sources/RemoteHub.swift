@@ -83,7 +83,7 @@ enum RemoteHub {
     return (lanPrimary ?? lanFallback, tailscaleIP)
   }
 
-  /// Combines the main-thread panel snapshot with off-main Inbox filesystem loading.
+  /// Combines the main-thread panel snapshot with off-main shelf & inbox filesystem loading.
   static func buildStatePayload(panels: [[String: Any]]) -> [String: Any] {
     let addrs = localNetworkAddresses()
     return [
@@ -92,56 +92,105 @@ enum RemoteHub {
       "lan_ip": addrs.lanIP ?? "",
       "tailscale_ip": addrs.tailscaleIP ?? "",
       "panels": panels,
+      "shelves": loadRexShelfTabs(),
       "inbox": loadRexShelfInbox(),
     ]
   }
 
+  private static var rexShelfStateDir: URL {
+    FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/state/rex-shelf")
+  }
+
+  private static func parseShelfEntry(_ entry: [String: Any]) -> [String: Any]? {
+    guard let target = entry["target"] as? String, !target.isEmpty else { return nil }
+    let kindRaw = entry["kind"] as? String ?? "file"
+    let title = (entry["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (target as NSString).lastPathComponent
+    let note = entry["note"] as? String ?? ""
+    var viewPath = ""
+    var stageKind = kindRaw
+    var badge = kindRaw.uppercased()
+
+    if target.hasPrefix("http://") || target.hasPrefix("https://") {
+      stageKind = "web"
+      badge = "URL"
+    } else {
+      let fURL: URL
+      if target.hasPrefix("file://"), let parsed = URL(string: target), parsed.isFileURL {
+        fURL = parsed.standardizedFileURL
+      } else {
+        fURL = URL(fileURLWithPath: (target as NSString).expandingTildeInPath).standardizedFileURL
+      }
+      guard MediaServer.isRegularFile(fURL.path),
+            FileManager.default.isReadableFile(atPath: fURL.path) else { return nil }
+      let sk = StageKind.classify(url: fURL)
+      stageKind = sk.rawValue
+      badge = sk.badgeLabel.isEmpty ? "FILE" : sk.badgeLabel
+      viewPath = MediaServer.shared.remoteViewPath(forFileURL: fURL) ?? ""
+    }
+
+    return [
+      "title": title,
+      "kind": stageKind,
+      "badge": badge,
+      "note": note,
+      "target": target,
+      "view_path": viewPath,
+      "timestamp": entry["timestamp"] ?? 0,
+    ]
+  }
+
   private static func loadRexShelfInbox() -> [[String: Any]] {
-    let inboxURL = FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent(".local/state/rex-shelf/inbox.json")
+    let inboxURL = rexShelfStateDir.appendingPathComponent("inbox.json")
     guard let data = try? Data(contentsOf: inboxURL),
           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let rawItems = obj["items"] as? [[String: Any]] else { return [] }
+    return rawItems.prefix(25).compactMap(parseShelfEntry)
+  }
 
-    var out: [[String: Any]] = []
-    for entry in rawItems.prefix(25) {
-      guard let target = entry["target"] as? String, !target.isEmpty else { continue }
-      let kindRaw = entry["kind"] as? String ?? "file"
-      let title = (entry["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (target as NSString).lastPathComponent
-      let note = entry["note"] as? String ?? ""
-      var viewPath = ""
-      var stageKind = kindRaw
-      var badge = kindRaw.uppercased()
+  private static func loadRexShelfTabs() -> [[String: Any]] {
+    let tabsDir = rexShelfStateDir.appendingPathComponent("tabs")
+    guard let files = try? FileManager.default.contentsOfDirectory(
+      at: tabsDir,
+      includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+      options: [.skipsHiddenFiles]
+    ) else { return [] }
 
-      if target.hasPrefix("http://") || target.hasPrefix("https://") {
-        stageKind = "web"
-        badge = "URL"
-      } else {
-        let fURL: URL
-        if target.hasPrefix("file://"), let parsed = URL(string: target), parsed.isFileURL {
-          fURL = parsed.standardizedFileURL
-        } else {
-          fURL = URL(fileURLWithPath: (target as NSString).expandingTildeInPath).standardizedFileURL
-        }
-        guard MediaServer.isRegularFile(fURL.path),
-              FileManager.default.isReadableFile(atPath: fURL.path) else { continue }
-        let sk = StageKind.classify(url: fURL)
-        stageKind = sk.rawValue
-        badge = sk.badgeLabel.isEmpty ? "FILE" : sk.badgeLabel
-        viewPath = MediaServer.shared.remoteViewPath(forFileURL: fURL) ?? ""
+    let candidates: [(url: URL, mtime: TimeInterval)] = files.compactMap { url in
+      guard url.pathExtension.lowercased() == "json" else { return nil }
+      let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
+      guard vals?.isRegularFile == true else { return nil }
+      return (url, vals?.contentModificationDate?.timeIntervalSince1970 ?? 0)
+    }.sorted { $0.mtime > $1.mtime }
+
+    var groups: [(updatedAt: TimeInterval, payload: [String: Any])] = []
+    for cand in candidates.prefix(28) {
+      guard let data = try? Data(contentsOf: cand.url),
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let rawItems = obj["items"] as? [[String: Any]], !rawItems.isEmpty else { continue }
+      var seen = Set<String>()
+      var parsed: [[String: Any]] = []
+      for raw in rawItems {
+        guard let item = parseShelfEntry(raw),
+              let target = item["target"] as? String,
+              seen.insert(target).inserted else { continue }
+        parsed.append(item)
+        if parsed.count >= 12 { break }
       }
-
-      out.append([
-        "title": title,
-        "kind": stageKind,
-        "badge": badge,
-        "note": note,
-        "target": target,
-        "view_path": viewPath,
-        "timestamp": entry["timestamp"] ?? 0,
-      ])
+      guard !parsed.isEmpty else { continue }
+      let wid = (obj["window_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? cand.url.deletingPathExtension().lastPathComponent
+      let sessLabel = (obj["session_label"] as? String) ?? ""
+      let winLabel = (obj["window_label"] as? String) ?? ""
+      let updatedAt = (obj["updated_at"] as? NSNumber)?.doubleValue ?? cand.mtime
+      groups.append((updatedAt, [
+        "window_id": wid,
+        "session_label": sessLabel,
+        "window_label": winLabel.isEmpty ? wid : winLabel,
+        "updated_at": updatedAt,
+        "items": parsed,
+      ]))
+      if groups.count >= 20 { break }
     }
-    return out
+    return groups.sorted { $0.updatedAt > $1.updatedAt }.map(\.payload)
   }
 
   static func html(initialPaneID: String) -> String {
@@ -190,32 +239,41 @@ enum RemoteHub {
         * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
         html, body {
           margin: 0; width: 100%; height: 100%; overflow: hidden;
+          overscroll-behavior: none;
           background: var(--bg); color: var(--fg);
           font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
           -webkit-font-smoothing: antialiased;
         }
-        #app { display: flex; flex-direction: column; width: 100%; height: 100dvh; }
+        #app {
+          position: fixed; inset: 0;
+          display: flex; flex-direction: column;
+          overflow: hidden; overscroll-behavior: none;
+        }
 
         #topbar {
           flex-shrink: 0;
-          padding: max(6px, env(safe-area-inset-top)) 10px 6px;
+          padding: max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
           background: var(--bar); border-bottom: 1px solid var(--border);
           -webkit-backdrop-filter: blur(20px) saturate(160%); backdrop-filter: blur(20px) saturate(160%);
-          display: flex; align-items: center; gap: 8px; z-index: 20;
+          display: flex; align-items: center; gap: 6px; z-index: 20;
         }
         .btn {
           border: none; background: transparent; color: var(--fg);
-          height: 32px; min-width: 32px; padding: 0 9px; border-radius: 10px;
+          height: 32px; min-width: 32px; padding: 0 8px; border-radius: 10px;
           display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-          font-size: 13px; font-weight: 500; cursor: pointer;
+          font-size: 13px; font-weight: 500; cursor: pointer; flex-shrink: 0;
           transition: background-color 140ms ease, transform 120ms ease;
         }
         .btn:hover { background: var(--hover); }
         .btn:active { transform: scale(0.96); }
         .btn svg { width: 16px; height: 16px; flex-shrink: 0; }
 
+        #back-btn { display: none; padding: 0 7px; }
+        #back-btn.show { display: inline-flex; }
+
         #picker-btn {
-          max-width: min(64vw, 340px); padding: 0 10px 0 8px;
+          flex: 1 1 0; min-width: 0; max-width: none;
+          justify-content: flex-start; padding: 0 10px 0 8px;
           background: var(--hover);
         }
         #picker-title {
@@ -227,7 +285,11 @@ enum RemoteHub {
           padding: 2px 5px; border-radius: 5px; flex-shrink: 0;
           background: var(--accent-bg); color: var(--accent);
         }
+        .badge.shelf { background: rgba(139, 92, 246, 0.16); color: #8b5cf6; }
         .badge.inbox { background: rgba(16, 185, 129, 0.16); color: #10b981; }
+        @media (prefers-color-scheme: dark) {
+          .badge.shelf { background: rgba(167, 139, 250, 0.20); color: #c4b5fd; }
+        }
 
         #desk-tabs {
           display: none; flex: 1; min-width: 0; overflow-x: auto; gap: 4px;
@@ -236,7 +298,7 @@ enum RemoteHub {
         #desk-tabs::-webkit-scrollbar { display: none; }
         @media (min-width: 780px) {
           #desk-tabs { display: flex; align-items: center; }
-          #picker-btn { max-width: 220px; }
+          #picker-btn { flex: 0 1 220px; max-width: 220px; }
         }
         .dtab {
           border: none; background: transparent; color: var(--muted);
@@ -249,11 +311,8 @@ enum RemoteHub {
         .dtab.active { background: var(--card); color: var(--fg); box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
         .dtab .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-        .spacer { flex: 1; }
-        @media (min-width: 780px) { .spacer { display: none; } }
-
-        #stage-wrap { position: relative; flex: 1; min-height: 0; background: var(--bg); }
-        #viewer { width: 100%; height: 100%; border: none; display: block; background: var(--bg); }
+        #stage-wrap { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--bg); }
+        #viewer { position: absolute; inset: 0; width: 100%; height: 100%; border: none; display: block; background: var(--bg); }
 
         #empty {
           position: absolute; inset: 0; display: none;
@@ -296,6 +355,15 @@ enum RemoteHub {
           padding: 12px 14px; border-bottom: 1px solid var(--border);
           display: flex; align-items: center; justify-content: space-between;
         }
+        .dr-search {
+          padding: 8px 10px; border-bottom: 1px solid var(--border);
+        }
+        #dr-filter {
+          width: 100%; height: 32px; padding: 0 10px; border-radius: 8px;
+          border: 1px solid var(--border); background: var(--bg); color: var(--fg);
+          font-size: 13px; font-family: inherit; outline: none;
+        }
+        #dr-filter:focus { border-color: var(--accent); }
         .dr-brand { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 7px; }
         .dr-sub { font-size: 11px; color: var(--muted); font-weight: 500; }
         #drawer-body { flex: 1; overflow-y: auto; padding: 10px 10px 24px; -webkit-overflow-scrolling: touch; }
@@ -319,14 +387,16 @@ enum RemoteHub {
     <body>
       <div id="app">
         <header id="topbar">
+          <button class="btn" id="back-btn" title="Back" aria-label="Back">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
           <button class="btn" id="picker-btn" aria-label="Open Stage menu">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
             <span class="badge" id="cur-badge">STAGE</span>
             <span id="picker-title">RexStage Remote</span>
           </button>
           <div id="desk-tabs" role="tablist"></div>
-          <div class="spacer"></div>
-          <button class="btn" id="inbox-pill" title="Background auto-captured inbox" style="display:none">
+          <button class="btn" id="inbox-pill" title="Deliverables & inbox" style="display:none">
             <span class="badge inbox" id="inbox-cnt">0</span>
           </button>
           <button class="btn" id="refresh-btn" title="Refresh list" aria-label="Refresh">
@@ -342,7 +412,7 @@ enum RemoteHub {
           <div id="empty">
             <div class="card">
               <h2 id="empty-title">No Stage Tabs Open</h2>
-              <p id="empty-desc">Open a file with RexStage on your Mac or check your background auto-captured Inbox.</p>
+              <p id="empty-desc">Open a file with RexStage on your Mac or check your deliverables drawer.</p>
               <div id="empty-actions" class="actions"></div>
               <p id="empty-hint" class="hint" style="display:none"></p>
             </div>
@@ -351,22 +421,26 @@ enum RemoteHub {
       </div>
 
       <div id="scrim"></div>
-      <aside id="drawer" aria-label="Stage tabs and inbox">
+      <aside id="drawer" aria-label="Stage tabs and deliverables">
         <div class="dr-head">
           <div class="dr-brand">RexStage <span class="dr-sub" id="host-lbl">Remote</span></div>
           <button class="btn" id="close-dr" aria-label="Close">×</button>
+        </div>
+        <div class="dr-search">
+          <input id="dr-filter" type="search" placeholder="筛选文档 / Tab / 链接…" autocomplete="off" spellcheck="false" />
         </div>
         <div id="drawer-body"></div>
       </aside>
 
       <script>
         const CFG = \(cfg);
-        const viewer = document.getElementById('viewer');
+        let viewer = document.getElementById('viewer');
         const emptyEl = document.getElementById('empty');
         const emptyTitle = document.getElementById('empty-title');
         const emptyDesc = document.getElementById('empty-desc');
         const emptyActions = document.getElementById('empty-actions');
         const emptyHint = document.getElementById('empty-hint');
+        const backBtn = document.getElementById('back-btn');
         const pickerBtn = document.getElementById('picker-btn');
         const pickerTitle = document.getElementById('picker-title');
         const curBadge = document.getElementById('cur-badge');
@@ -377,12 +451,15 @@ enum RemoteHub {
         const scrim = document.getElementById('scrim');
         const drawer = document.getElementById('drawer');
         const drawerBody = document.getElementById('drawer-body');
+        const drFilter = document.getElementById('dr-filter');
         const hostLbl = document.getElementById('host-lbl');
 
-        let state = { panels: [], inbox: [] };
-        let selected = null; // { source: 'panel', paneId, tabId } | { source: 'inbox', target }
-        let currentFrameUrl = '';
+        let state = { panels: [], shelves: [], inbox: [] };
+        let selected = null; // { source: 'panel', paneId, tabId } | { source: 'shelf', windowId, target } | { source: 'inbox', target }
+        let currentRootUrl = '';
+        let frameHistory = [];
         let lastRenderSig = '';
+        let filterQuery = '';
 
         function openDrawer() { drawer.classList.add('open'); scrim.classList.add('open'); }
         function closeDrawer() { drawer.classList.remove('open'); scrim.classList.remove('open'); }
@@ -391,9 +468,63 @@ enum RemoteHub {
         scrim.onclick = closeDrawer;
         inboxPill.onclick = openDrawer;
         document.getElementById('refresh-btn').onclick = () => fetchState(true);
+        drFilter.addEventListener('input', () => {
+          filterQuery = (drFilter.value || '').trim().toLowerCase();
+          renderDrawerList();
+        });
+
+        function updateBackButton() {
+          backBtn.classList.toggle('show', frameHistory.length > 1);
+        }
+
+        // Replace the iframe element atomically so iOS Safari never pushes tab switches or reloads
+        // onto the top-level Back history stack.
+        function setFrameURL(url) {
+          const next = document.createElement('iframe');
+          next.id = 'viewer';
+          next.allow = 'fullscreen; autoplay';
+          next.allowFullscreen = true;
+          next.style.display = url ? 'block' : 'none';
+          if (url) next.src = url;
+          viewer.replaceWith(next);
+          viewer = next;
+        }
+
+        function navigateFrame(path, push) {
+          if (!isSafeMediaPath(path)) return;
+          if (push) {
+            if (frameHistory[frameHistory.length - 1] !== path) frameHistory.push(path);
+          } else {
+            frameHistory = [path];
+          }
+          popoutBtn.href = path;
+          setFrameURL(path);
+          updateBackButton();
+        }
+
+        backBtn.onclick = () => {
+          if (frameHistory.length <= 1) return;
+          frameHistory.pop();
+          const prev = frameHistory[frameHistory.length - 1];
+          popoutBtn.href = prev;
+          setFrameURL(prev);
+          updateBackButton();
+        };
+
+        window.addEventListener('message', e => {
+          if (e.origin !== location.origin) return;
+          if (!viewer || e.source !== viewer.contentWindow) return;
+          const d = e.data;
+          if (d && d.type === 'rexstage:navigate' && isSafeMediaPath(d.path)) {
+            navigateFrame(d.path, true);
+          }
+        });
 
         function isSelectedPanelTab(paneId, tabId) {
           return Boolean(selected && selected.source === 'panel' && selected.paneId === paneId && selected.tabId === tabId);
+        }
+        function isSelectedShelf(windowId, target) {
+          return Boolean(selected && selected.source === 'shelf' && selected.windowId === windowId && selected.target === target);
         }
         function isSelectedInbox(target) {
           return Boolean(selected && selected.source === 'inbox' && selected.target === target);
@@ -442,12 +573,17 @@ enum RemoteHub {
         }
 
         function findSelectedItem() {
+          const shelves = state.shelves || [];
           if (selected && selected.source === 'panel') {
             const p = state.panels.find(x => x.id === selected.paneId || x.short_id === selected.paneId);
             if (p) {
               const t = p.tabs.find(x => x.id === selected.tabId) || p.tabs[p.active_tab] || p.tabs[0];
               if (t) return { source: 'panel', panel: p, item: t, ref: { source: 'panel', paneId: p.id, tabId: t.id } };
             }
+          } else if (selected && selected.source === 'shelf') {
+            const sh = shelves.find(x => x.window_id === selected.windowId);
+            const it = sh && (sh.items || []).find(x => x.target === selected.target);
+            if (it) return { source: 'shelf', shelf: sh, item: it, ref: { source: 'shelf', windowId: sh.window_id, target: it.target } };
           } else if (selected && selected.source === 'inbox') {
             const it = state.inbox.find(x => x.target === selected.target);
             if (it) return { source: 'inbox', item: it, ref: { source: 'inbox', target: it.target } };
@@ -464,6 +600,11 @@ enum RemoteHub {
             const t = p.tabs[p.active_tab] || p.tabs[0];
             return { source: 'panel', panel: p, item: t, ref: { source: 'panel', paneId: p.id, tabId: t.id } };
           }
+          if (shelves.length && shelves[0].items && shelves[0].items.length) {
+            const sh = shelves[0];
+            const it = sh.items[0];
+            return { source: 'shelf', shelf: sh, item: it, ref: { source: 'shelf', windowId: sh.window_id, target: it.target } };
+          }
           if (state.inbox.length) {
             const it = state.inbox[0];
             return { source: 'inbox', item: it, ref: { source: 'inbox', target: it.target } };
@@ -476,16 +617,18 @@ enum RemoteHub {
             selected = null;
             pickerTitle.textContent = 'RexStage Remote';
             curBadge.textContent = 'STAGE';
-            curBadge.classList.remove('inbox');
+            curBadge.classList.remove('inbox', 'shelf');
             popoutBtn.style.display = 'none';
-            viewer.style.display = 'none';
-            if (currentFrameUrl) viewer.src = 'about:blank';
+            if (currentRootUrl || frameHistory.length) setFrameURL('');
+            else viewer.style.display = 'none';
+            frameHistory = [];
+            updateBackButton();
             emptyEl.classList.add('show');
             emptyTitle.textContent = 'No Stage Tabs Open';
-            emptyDesc.textContent = 'Open a file with RexStage on your Mac, or wait for background auto-captured deliverables.';
+            emptyDesc.textContent = 'Open a file with RexStage on your Mac, or pin deliverables to your Tab drawer.';
             emptyActions.textContent = '';
             emptyHint.style.display = 'none';
-            currentFrameUrl = '';
+            currentRootUrl = '';
             return;
           }
           selected = sel.ref;
@@ -493,22 +636,30 @@ enum RemoteHub {
           pickerTitle.textContent = it.title || it.target || '';
           curBadge.textContent = it.is_compare ? 'DIFF' : (it.badge || 'FILE');
           curBadge.classList.toggle('inbox', sel.source === 'inbox');
+          curBadge.classList.toggle('shelf', sel.source === 'shelf');
 
           if (isSafeMediaPath(it.view_path)) {
             emptyEl.classList.remove('show');
-            viewer.style.display = 'block';
             popoutBtn.style.display = 'inline-flex';
-            popoutBtn.href = it.view_path;
-            if (forceReload || currentFrameUrl !== it.view_path) {
-              currentFrameUrl = it.view_path;
-              viewer.src = forceReload
-                ? (it.view_path + (it.view_path.includes('?') ? '&' : '?') + '_r=' + Date.now())
+            if (forceReload || currentRootUrl !== it.view_path) {
+              const targetPath = (forceReload && currentRootUrl === it.view_path && frameHistory.length)
+                ? frameHistory[frameHistory.length - 1]
                 : it.view_path;
+              currentRootUrl = it.view_path;
+              if (!forceReload) frameHistory = [it.view_path];
+              const loadUrl = forceReload
+                ? (targetPath + (targetPath.includes('?') ? '&' : '?') + '_r=' + Date.now())
+                : targetPath;
+              popoutBtn.href = targetPath;
+              setFrameURL(loadUrl);
+              updateBackButton();
             }
           } else {
-            viewer.style.display = 'none';
-            if (currentFrameUrl) viewer.src = 'about:blank';
-            currentFrameUrl = '';
+            if (currentRootUrl || frameHistory.length) setFrameURL('');
+            else viewer.style.display = 'none';
+            currentRootUrl = '';
+            frameHistory = [];
+            updateBackButton();
             emptyEl.classList.add('show');
             emptyTitle.textContent = it.title || 'External Link';
             const href = it.url || it.target || '';
@@ -559,11 +710,70 @@ enum RemoteHub {
           if (shouldCloseDrawer) closeDrawer();
         }
 
+        function matchesFilter(...parts) {
+          if (!filterQuery) return true;
+          return parts.join(' ').toLowerCase().includes(filterQuery);
+        }
+
+        function renderDrawerList() {
+          drawerBody.textContent = '';
+          const shelves = state.shelves || [];
+          let renderedAny = false;
+
+          for (const p of state.panels) {
+            const matched = (p.tabs || []).filter(t => matchesFilter(p.session_label, t.title, t.target, t.badge));
+            if (!matched.length) continue;
+            renderedAny = true;
+            drawerBody.appendChild(makeEl('div', 'sec-lbl', `${p.session_label} · Stage (${matched.length})`));
+            for (const t of matched) {
+              drawerBody.appendChild(makeDrawerRow(
+                t.is_compare ? 'DIFF' : (t.badge || 'FILE'), 'badge', t.title || '', t.target || '',
+                isSelectedPanelTab(p.id, t.id),
+                () => selectAndRender({ source: 'panel', paneId: p.id, tabId: t.id }, true)
+              ));
+            }
+          }
+
+          for (const sh of shelves) {
+            const label = sh.session_label ? `${sh.session_label} · ${sh.window_label}` : sh.window_label;
+            const matched = (sh.items || []).filter(it => matchesFilter(label, it.title, it.note, it.target, it.badge));
+            if (!matched.length) continue;
+            renderedAny = true;
+            drawerBody.appendChild(makeEl('div', 'sec-lbl', `📌 ${label} (${matched.length})`));
+            for (const it of matched) {
+              drawerBody.appendChild(makeDrawerRow(
+                it.badge || 'FILE', 'badge shelf', it.title || '', it.note || it.target || '',
+                isSelectedShelf(sh.window_id, it.target),
+                () => selectAndRender({ source: 'shelf', windowId: sh.window_id, target: it.target }, true)
+              ));
+            }
+          }
+
+          const matchedInbox = (state.inbox || []).filter(it => matchesFilter(it.title, it.note, it.target, it.badge));
+          if (matchedInbox.length) {
+            renderedAny = true;
+            drawerBody.appendChild(makeEl('div', 'sec-lbl', `📥 后台自动收录 (${matchedInbox.length})`));
+            for (const it of matchedInbox) {
+              drawerBody.appendChild(makeDrawerRow(
+                it.badge || 'FILE', 'badge inbox', it.title || '', it.note || it.target || '',
+                isSelectedInbox(it.target),
+                () => selectAndRender({ source: 'inbox', target: it.target }, true)
+              ));
+            }
+          }
+
+          if (!renderedAny) {
+            drawerBody.appendChild(makeEl('div', 'sec-lbl', filterQuery ? '没有匹配的预览项' : '暂无打开的预览项'));
+          }
+        }
+
         function renderChrome(sel) {
           hostLbl.textContent = `${state.host || 'Mac'} · v${state.version || ''}`;
-          if (state.inbox.length) {
+          const shelfCount = (state.shelves || []).reduce((acc, sh) => acc + ((sh.items && sh.items.length) || 0), 0);
+          const totalExtra = shelfCount + (state.inbox || []).length;
+          if (totalExtra > 0) {
             inboxPill.style.display = 'inline-flex';
-            inboxCnt.textContent = '📥 ' + state.inbox.length;
+            inboxCnt.textContent = String(totalExtra);
           } else {
             inboxPill.style.display = 'none';
           }
@@ -578,32 +788,17 @@ enum RemoteHub {
               b.onclick = () => selectAndRender({ source: 'panel', paneId: activePanel.id, tabId: t.id }, false);
               deskTabs.appendChild(b);
             }
+          } else if (sel?.shelf && sel.shelf.items && sel.shelf.items.length) {
+            for (const it of sel.shelf.items) {
+              const b = makeEl('button', 'dtab' + (isSelectedShelf(sel.shelf.window_id, it.target) ? ' active' : ''));
+              b.appendChild(makeEl('span', 'badge shelf', it.badge || 'FILE'));
+              b.appendChild(makeEl('span', 'lbl', it.title || ''));
+              b.onclick = () => selectAndRender({ source: 'shelf', windowId: sel.shelf.window_id, target: it.target }, false);
+              deskTabs.appendChild(b);
+            }
           }
 
-          drawerBody.textContent = '';
-          if (state.inbox.length) {
-            drawerBody.appendChild(makeEl('div', 'sec-lbl', `📥 后台自动收录 (${state.inbox.length})`));
-            for (const it of state.inbox) {
-              drawerBody.appendChild(makeDrawerRow(
-                it.badge || 'FILE', 'badge inbox', it.title || '', it.note || it.target || '',
-                isSelectedInbox(it.target),
-                () => selectAndRender({ source: 'inbox', target: it.target }, true)
-              ));
-            }
-          }
-          for (const p of state.panels) {
-            drawerBody.appendChild(makeEl('div', 'sec-lbl', `${p.session_label} · Stage (${p.tabs.length})`));
-            for (const t of p.tabs) {
-              drawerBody.appendChild(makeDrawerRow(
-                t.is_compare ? 'DIFF' : (t.badge || 'FILE'), 'badge', t.title || '', t.target || '',
-                isSelectedPanelTab(p.id, t.id),
-                () => selectAndRender({ source: 'panel', paneId: p.id, tabId: t.id }, true)
-              ));
-            }
-          }
-          if (!state.panels.length && !state.inbox.length) {
-            drawerBody.appendChild(makeEl('div', 'sec-lbl', '暂无打开的预览项'));
-          }
+          renderDrawerList();
         }
 
         async function fetchState(forceReloadFrame = false) {
