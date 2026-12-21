@@ -117,8 +117,15 @@ if [ "$installed_via_prebuilt" -eq 0 ]; then
         fail "failed to update $src_dir. Check your network connection or remove $src_dir and retry."
     else
       echo "cloning $repo into $src_dir"
+      tmp_clone="$(mktemp -d "${TMPDIR:-/tmp}/rexstage-clone.XXXXXX")"
+      if ! git clone --depth 1 "https://github.com/$repo.git" "$tmp_clone/repo" >/dev/null; then
+        rm -rf "$tmp_clone"
+        fail "failed to clone https://github.com/$repo. Check your network connection."
+      fi
+      rm -rf "$src_dir"
       mkdir -p "$(dirname "$src_dir")"
-      git clone --depth 1 "https://github.com/$repo.git" "$src_dir" >/dev/null
+      mv "$tmp_clone/repo" "$src_dir"
+      rm -rf "$tmp_clone"
     fi
     here="$src_dir"
   fi

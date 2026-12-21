@@ -738,7 +738,13 @@ case "$cmd" in
       echo "Updating rexstage from $repo..."
     fi
     tmp_script="$(mktemp "${TMPDIR:-/tmp}/rexstage-update.XXXXXX.sh")"
-    if ! curl -fsSL --connect-timeout 5 -m 30 "https://raw.githubusercontent.com/$repo/main/install.sh" -o "$tmp_script" || [ ! -s "$tmp_script" ]; then
+    dl_ok=0
+    if [ -n "$latest" ] && curl -fsSL --connect-timeout 5 -m 30 "https://raw.githubusercontent.com/$repo/v$latest/install.sh" -o "$tmp_script" 2>/dev/null && [ -s "$tmp_script" ]; then
+      dl_ok=1
+    elif curl -fsSL --connect-timeout 5 -m 30 "https://raw.githubusercontent.com/$repo/main/install.sh" -o "$tmp_script" && [ -s "$tmp_script" ]; then
+      dl_ok=1
+    fi
+    if [ "$dl_ok" != 1 ]; then
       rm -f "$tmp_script"
       die "failed to download install.sh from https://github.com/$repo. Check your network connection."
     fi
