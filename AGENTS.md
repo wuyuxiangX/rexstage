@@ -23,6 +23,7 @@ ends with `rexstage doctor`.
 
 ```sh
 rexstage doctor        # one line per check; exits 1 if any check fails
+rexstage update        # update to latest release (--check to inspect)
 ```
 
 ## Use it
@@ -86,7 +87,7 @@ These commands open a macOS dialog. Don't run them unattended:
 2. Restart RexStage: `pkill -x RexStage`. Panes reconnect within 2 seconds and
    restore all open tabs from `~/.rexstage/state.json`.
 3. Read what the pane itself says: `rex capture -b "$id"`.
-4. Reinstall from source: `~/code/rexstage/install.sh`.
+4. Force reinstall or rebuild from source: `rexstage update --force` (or `rexstage update --from-source`).
 
 ## How it talks
 

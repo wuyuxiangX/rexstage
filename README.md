@@ -32,7 +32,7 @@ Requires macOS 14+, [Rex](https://www.superlogical.com/rex/docs/installation), a
 curl -fsSL https://raw.githubusercontent.com/wuyuxiangX/rexstage/main/install.sh | sh
 ```
 
-*(Downloads the prebuilt app from GitHub Releases when available, or builds from source automatically. Re-run the same command to update; uninstall with `~/.local/share/rexstage/uninstall.sh`.)*
+*(Downloads the prebuilt app from GitHub Releases when available, or builds from source automatically. Update anytime with `rexstage update` (or `rexstage update --check`); uninstall with `~/.local/share/rexstage/uninstall.sh`.)*
 
 ## Quick Start
 

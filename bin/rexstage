@@ -53,6 +53,7 @@ Sign-in and links:
 
 Setup:
   doctor      Check that rexstage is installed and can see Rex
+  update      Update RexStage to the latest GitHub release (--check to inspect)
   skill       Print the guide for coding agents
 
 Options:
@@ -443,6 +444,28 @@ Usage:
   rexstage context [-b BLOCK] [--screenshot] [--json]
 EOF
     ;;
+    update|upgrade) cat <<'EOF'
+Update RexStage to the latest GitHub release.
+
+Downloads the latest prebuilt macOS app (or builds from GitHub source with
+--from-source), preserves your ~/.rexstage config and Rex init.lua settings,
+and restarts RexStage cleanly.
+
+Examples:
+  rexstage update
+  rexstage update --check
+  rexstage update --force
+  rexstage update --from-source
+
+Usage:
+  rexstage update [flags]
+
+Options:
+      --check        check whether a newer version is available without installing
+  -f, --force        reinstall even if already on the latest version
+      --from-source  build from GitHub source instead of downloading the prebuilt app
+EOF
+    ;;
     *) help_root ;;
   esac
 }
@@ -513,6 +536,50 @@ app_path() {
     case "$a" in *.app) [ -d "$a" ] && { printf '%s\n' "$a"; return 0; } ;; esac
   done
   return 0
+}
+
+current_version() {
+  local app plist
+  app="$(app_path)"
+  plist="${app:+$app/Contents/Info.plist}"
+  if [ -n "$plist" ] && [ -f "$plist" ]; then
+    /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist" 2>/dev/null || echo unknown
+  else
+    echo unknown
+  fi
+}
+
+latest_remote_version() {
+  local repo="$1" redir tag toml
+  redir="$(curl -fsSI --connect-timeout 5 -m 10 -o /dev/null -w '%{redirect_url}' "https://github.com/$repo/releases/latest" 2>/dev/null || true)"
+  case "$redir" in
+    */releases/tag/*)
+      tag="${redir##*/releases/tag/}"
+      tag="${tag%%\?*}"
+      tag="${tag#v}"
+      [ -n "$tag" ] && { printf '%s\n' "$tag"; return 0; }
+      ;;
+  esac
+  toml="$(curl -fsSL --connect-timeout 5 -m 10 "https://raw.githubusercontent.com/$repo/main/rex-plugin.toml" 2>/dev/null || true)"
+  if [ -n "$toml" ]; then
+    tag="$(printf '%s\n' "$toml" | sed -nE 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*["'\'']([^"'\'']+)["'\''].*/\1/p' | head -n 1)"
+    tag="${tag#v}"
+    [ -n "$tag" ] && { printf '%s\n' "$tag"; return 0; }
+  fi
+  return 1
+}
+
+version_lt() {
+  awk -v a="${1#v}" -v b="${2#v}" 'BEGIN {
+    na = split(a, pa, "."); nb = split(b, pb, "."); n = (na > nb ? na : nb)
+    for (i = 1; i <= n; i++) {
+      va = (i <= na ? pa[i] + 0 : 0)
+      vb = (i <= nb ? pb[i] + 0 : 0)
+      if (va < vb) exit 0
+      if (va > vb) exit 1
+    }
+    exit 1
+  }'
 }
 
 start_app() {
@@ -624,9 +691,60 @@ case "$cmd" in
     if [ $# -gt 0 ]; then help_cmd "$1"; else help_root; fi ;;
 
   -v|--version|version)
-    app="$(app_path)"
-    plist="${app:+$app/Contents/Info.plist}"
-    echo "rexstage $([ -n "$plist" ] && /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist" 2>/dev/null || echo unknown)"
+    echo "rexstage $(current_version)"
+    ;;
+
+  update|upgrade)
+    check_only=0 force=0 from_source=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --check) check_only=1; shift ;;
+        -f|--force) force=1; shift ;;
+        --from-source) from_source=1; shift ;;
+        -h|--help) help_cmd update; exit 0 ;;
+        *) die "unknown flag for update: $1. Run \"rexstage update --help\"." ;;
+      esac
+    done
+    repo="${REXSTAGE_REPO:-wuyuxiangX/rexstage}"
+    cur="$(current_version)"
+    latest="$(latest_remote_version "$repo" || true)"
+    if [ "$check_only" = 1 ]; then
+      [ -n "$latest" ] || die "could not check latest version from GitHub ($repo). Check your network connection."
+      if [ "$cur" != "unknown" ] && version_lt "$cur" "$latest"; then
+        echo "Update available: rexstage $cur -> $latest"
+        echo "Run \"rexstage update\" to upgrade."
+      elif [ "$cur" = "$latest" ]; then
+        echo "rexstage is up to date ($cur)."
+      elif [ "$cur" = "unknown" ]; then
+        echo "Latest rexstage release: $latest (local version unknown)."
+      else
+        echo "rexstage $cur is ahead of latest release ($latest)."
+      fi
+      exit 0
+    fi
+    if [ "$force" = 0 ] && [ "$from_source" = 0 ] && [ -n "$latest" ] && [ "$cur" != "unknown" ]; then
+      if ! version_lt "$cur" "$latest"; then
+        if [ "$cur" = "$latest" ]; then
+          echo "rexstage is already up to date ($cur). Pass --force to reinstall."
+        else
+          echo "rexstage $cur is newer than latest release ($latest). Pass --force to reinstall."
+        fi
+        exit 0
+      fi
+    fi
+    if [ -n "$latest" ]; then
+      echo "Updating rexstage ($cur -> $latest)..."
+    else
+      echo "Updating rexstage from $repo..."
+    fi
+    tmp_script="$(mktemp "${TMPDIR:-/tmp}/rexstage-update.XXXXXX.sh")"
+    if ! curl -fsSL --connect-timeout 5 -m 30 "https://raw.githubusercontent.com/$repo/main/install.sh" -o "$tmp_script" || [ ! -s "$tmp_script" ]; then
+      rm -f "$tmp_script"
+      die "failed to download install.sh from https://github.com/$repo. Check your network connection."
+    fi
+    export REXSTAGE_REPO="$repo"
+    [ "$from_source" = 1 ] && export REXSTAGE_FROM_SOURCE=1
+    exec /bin/sh -c 'sh "$1"; rc=$?; rm -f "$1"; exit "$rc"' _ "$tmp_script"
     ;;
 
   skill)
