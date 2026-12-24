@@ -1,7 +1,8 @@
 import AppKit
 import CoreGraphics
 
-struct RexWindow { let number: Int; let name: String; let bounds: CGRect }
+struct RexWindow { let number: Int; let pid: Int; let name: String; let bounds: CGRect }
+struct RexOverlay { let number: Int; let pid: Int; let layer: Int; let bounds: CGRect; let orderIndex: Int }
 struct ClickOrigin { let url: String; let canonical: String; let filePath: String; let session: String; let block: String; let time: Date }
 private struct ClickWaiter { let id: UUID; let url: URL; let wantCanonical: String; let wantPath: String; let deliver: (ClickOrigin?) -> Void }
 
@@ -360,21 +361,31 @@ final class Tracker {
     return out
   }
 
-  static func rexWindows() -> (rex: [RexWindow], order: [Int]) {
+  static func rexWindows() -> (rex: [RexWindow], overlays: [RexOverlay], order: [Int]) {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     var rex: [RexWindow] = []
+    var overlays: [RexOverlay] = []
     var order: [Int] = []
     for w in list {
       guard let n = w[kCGWindowNumber as String] as? Int else { continue }
+      let idx = order.count
       order.append(n)
       let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+      guard owner == "Rex" || owner.hasPrefix("Rex ") else { continue }
       let layer = w[kCGWindowLayer as String] as? Int ?? 0
-      guard layer == 0, owner == "Rex" || owner.hasPrefix("Rex ") else { continue }
-      guard let bd = w[kCGWindowBounds as String] as? NSDictionary,
-            let r = CGRect(dictionaryRepresentation: bd), r.width > 200, r.height > 200 else { continue }
-      rex.append(RexWindow(number: n, name: w[kCGWindowName as String] as? String ?? "", bounds: r))
+      let alpha = w[kCGWindowAlpha as String] as? Double ?? 1.0
+      guard alpha > 0.01,
+            let bd = w[kCGWindowBounds as String] as? NSDictionary,
+            let r = CGRect(dictionaryRepresentation: bd) else { continue }
+      let pid = w[kCGWindowOwnerPID as String] as? Int ?? 0
+      if layer >= 0 && layer <= aboveNormalLevel.rawValue && r.width >= 40 && r.height >= 30 {
+        overlays.append(RexOverlay(number: n, pid: pid, layer: layer, bounds: r, orderIndex: idx))
+      }
+      if layer == 0 && r.width > 200 && r.height > 200 {
+        rex.append(RexWindow(number: n, pid: pid, name: w[kCGWindowName as String] as? String ?? "", bounds: r))
+      }
     }
-    return (rex, order)
+    return (rex, overlays, order)
   }
 
   struct Placement {
@@ -479,9 +490,10 @@ final class Tracker {
     if !needsFastTick && now.timeIntervalSince(lastIdleTick) < 0.25 { return }
     lastIdleTick = now
 
-    let (rexWins, order) = Tracker.rexWindows()
+    let (rexWins, rexOverlays, order) = Tracker.rexWindows()
     let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
     let ours = Set(panels.map { $0.window.windowNumber })
+    let rexAllIDs = Set(rexOverlays.map(\.number))
 
     // Fast session-switch detection (~50ms cadence while Rex is active) so switching sessions hides old panes immediately.
     if (rexActive || selfActive) && now.timeIntervalSince(lastSessionPoll) >= 0.05 {
@@ -497,11 +509,15 @@ final class Tracker {
     for p in panels {
       guard let v = views[p.session], let place = Tracker.placement(of: p.id, in: v) else {
         p.occluded = false
+        p.tuckedOverlayID = nil
+        p.pendingOverlayCheck = nil
         hide(p)
         continue
       }
       if place.occluded {
         p.occluded = true
+        p.tuckedOverlayID = nil
+        p.pendingOverlayCheck = nil
         let wasKey = p.window.isKeyWindow
         hide(p)
         if wasKey { App.shared.activateRex() }
@@ -509,13 +525,20 @@ final class Tracker {
       }
       p.occluded = false
       guard displayed[p.id] == true else {
+        p.tuckedOverlayID = nil
+        p.pendingOverlayCheck = nil
         hide(p)
         continue
       }
 
       let ins = insets
       let frac = place.rect
-      guard let rw = window(for: p, place, v, rexWins, primaryHeight) else { hide(p); continue }
+      guard let rw = window(for: p, place, v, rexWins, primaryHeight) else {
+        p.tuckedOverlayID = nil
+        p.pendingOverlayCheck = nil
+        hide(p)
+        continue
+      }
 
       let key = "\(frac) \(place.floating) \(ins) \(rw.number)"
       if key != p.layoutKey {
@@ -535,8 +558,84 @@ final class Tracker {
       let ns = NSRect(x: x0, y: primaryHeight - y1, width: x1 - x0, height: y1 - y0)
       if ns != p.lastFrame { p.window.setFrame(ns, display: true); p.lastFrame = ns }
 
+      let mine = p.window.windowNumber
+      let iMine = order.firstIndex(of: mine)
+      let iRex = order.firstIndex(of: rw.number)
+
+      // Detect any Rex popup/picker/popover/sheet/auxiliary window above `rw` that overlaps this Stage pane.
+      let hitBounds = body.insetBy(dx: -8, dy: -8)
+      let overlappingOverlays: [RexOverlay]
+      if let iRex {
+        overlappingOverlays = rexOverlays.filter {
+          $0.number != rw.number &&
+          ($0.pid == rw.pid || rw.pid == 0) &&
+          $0.orderIndex < iRex &&
+          $0.bounds.intersects(hitBounds)
+        }
+      } else {
+        overlappingOverlays = []
+      }
+      let lowestNormalOverlay = overlappingOverlays.filter { $0.layer == 0 }.max(by: { $0.orderIndex < $1.orderIndex })
+      let hasElevatedOverlay = overlappingOverlays.contains { $0.layer > 0 }
+
+      // If another app's window already sits between `lowestNormalOverlay` and `rw`, normal `.above rw` sandwiching
+      // keeps the stage pane below both that app and `lowestNormalOverlay` without jumping over the other app.
+      let directNormalOverlay: RexOverlay?
+      if let ov = lowestNormalOverlay, let iRex,
+         order[(ov.orderIndex + 1)..<iRex].allSatisfy({ rexAllIDs.contains($0) || ours.contains($0) }) {
+        directNormalOverlay = ov
+      } else {
+        directNormalOverlay = nil
+      }
+
+      if let ov = directNormalOverlay {
+        if p.tuckedOverlayID == ov.number {
+          p.occluded = true
+          hide(p)
+          continue
+        }
+        if p.pendingOverlayCheck == ov.number, p.visible, let iMine, let iRex {
+          if iMine > iRex {
+            // SkyLight refused to split `ov` from `rw` (child window / NSPopover / Sheet) and tucked us behind `rw`.
+            // Hide cleanly until `ov` dismisses so translucent Rex windows don't show ghosting.
+            p.tuckedOverlayID = ov.number
+            p.pendingOverlayCheck = nil
+            p.occluded = true
+            let wasKey = p.window.isKeyWindow
+            hide(p)
+            if wasKey { App.shared.activateRex() }
+            continue
+          }
+          if iMine > ov.orderIndex {
+            p.pendingOverlayCheck = nil
+          }
+        }
+        if p.tuckedOverlayID != nil && p.tuckedOverlayID != ov.number {
+          p.tuckedOverlayID = nil
+        }
+
+        let levelChanged = p.window.level != .normal
+        if levelChanged { p.window.level = .normal }
+        let properlySandwiched: Bool
+        if let iMine, let iRex {
+          properlySandwiched = iMine > ov.orderIndex && iMine < iRex
+        } else {
+          properlySandwiched = false
+        }
+        if !p.visible || levelChanged || !properlySandwiched {
+          p.window.order(.below, relativeTo: ov.number)
+          p.pendingOverlayCheck = ov.number
+        }
+        p.visible = true
+        p.focusedInRex = Tracker.focused(in: v) == p.id
+        continue
+      }
+
+      p.tuckedOverlayID = nil
+      p.pendingOverlayCheck = nil
+
       let frontRexWin = rexWins.first?.number == rw.number
-      let wantElevated = (rexActive || selfActive || screenshotHUD) && frontRexWin
+      let wantElevated = (rexActive || selfActive || screenshotHUD) && frontRexWin && !hasElevatedOverlay && lowestNormalOverlay == nil
       let targetLevel: NSWindow.Level = wantElevated ? Tracker.aboveNormalLevel : .normal
       let levelChanged = p.window.level != targetLevel
       if levelChanged { p.window.level = targetLevel }
@@ -546,8 +645,6 @@ final class Tracker {
           p.window.orderFrontRegardless()
         }
       } else {
-        let mine = p.window.windowNumber
-        let iMine = order.firstIndex(of: mine), iRex = order.firstIndex(of: rw.number)
         var stacked = false
         if let iMine, let iRex, iMine < iRex {
           stacked = order[(iMine + 1)..<iRex].allSatisfy { ours.contains($0) }
@@ -557,14 +654,14 @@ final class Tracker {
       p.visible = true
       if p.pendingFocus {
         p.pendingFocus = false
-        if rexActive || selfActive {
+        if (rexActive || selfActive) && !hasElevatedOverlay && lowestNormalOverlay == nil {
           rexWasActive = true
           App.shared.focus(p)
         }
       }
 
       let isFocused = Tracker.focused(in: v) == p.id
-      if isFocused && !p.focusedInRex && rexActive && frontRexWin {
+      if isFocused && !p.focusedInRex && rexActive && frontRexWin && !hasElevatedOverlay && lowestNormalOverlay == nil {
         App.shared.focus(p)
       }
       p.focusedInRex = isFocused

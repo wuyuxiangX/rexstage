@@ -164,6 +164,8 @@ final class Panel: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegat
   var lastNavRevealKey = ""
   var visible = false
   var occluded = false
+  var tuckedOverlayID: Int?
+  var pendingOverlayCheck: Int?
   var editingURL = false
   var lastFrame = NSRect.zero
   var layoutKey = ""
