@@ -18,12 +18,46 @@ local M = {}
 
 local TERMINAL = "com.superlogical.terminal"
 local SHELL = "com.superlogical.terminal.shell"
+local FS_BROWSER = "com.superlogical.fs.browser"
 local HOME = os.getenv("HOME") or "/"
 local APPDIR = "@APPDIR@"
 if APPDIR:sub(1, 1) == "@" then APPDIR = HOME .. "/Applications" end
 local APP = APPDIR .. "/RexStage.app"
 local PANE = APP .. "/Contents/Resources/rexstage-pane"
 local CLI = APP .. "/Contents/Resources/rexstage"
+
+local cached_login_path = nil
+local function get_login_path()
+  if cached_login_path ~= nil then
+    return cached_login_path ~= "" and cached_login_path or nil
+  end
+  local ok_fn, fn = pcall(function() return rex and rex.exec and rex.exec.login_path end)
+  if ok_fn and type(fn) == "function" then
+    local ok, lp = pcall(fn)
+    if ok and type(lp) == "string" and lp ~= "" then
+      cached_login_path = lp
+      return lp
+    end
+  end
+  cached_login_path = ""
+  return nil
+end
+
+local function server_log(level, msg)
+  local ok_fn, fn = pcall(function() return rex and rex.log end)
+  if ok_fn and type(fn) == "function" then
+    pcall(fn, level or "info", "[rexstage] " .. tostring(msg))
+  end
+end
+
+local function exec_cli(argv, timeout_sec)
+  local opts = { timeout = timeout_sec or 15 }
+  local lp = get_login_path()
+  if lp then
+    opts.env = { PATH = lp }
+  end
+  return rex.exec(argv, opts)
+end
 
 local defaults = {
   key = "shift+cmd+b",
@@ -64,6 +98,12 @@ local function current_cwd(ctx)
     end
     local ok2, pwd = pcall(rex.block.call, TERMINAL, "pwd", { block_id = ctx.block_id })
     if ok2 and type(pwd) == "table" and pwd.path and pwd.path ~= "" then return pwd.path end
+    -- Rex 1.1.0+ native file browser block support (com.superlogical.fs.browser)
+    local ok3, fs_info = pcall(rex.block.call, FS_BROWSER, "pwd", { block_id = ctx.block_id })
+    if ok3 and type(fs_info) == "table" then
+      local fp = fs_info.path or fs_info.cwd or fs_info.dir
+      if type(fp) == "string" and fp ~= "" then return fp end
+    end
   end
   return HOME
 end
@@ -125,12 +165,13 @@ function M.setup(opts)
     category = "Stage",
     keywords = "stage remote hub mobile ipad iphone preview md markdown html shelf inbox",
     run = function(ctx)
-      local res = rex.exec({ CLI, "remote" }, { timeout = 15 })
+      local res = exec_cli({ CLI, "remote" }, 15)
       if res and res.code ~= 0 and res.stderr and res.stderr ~= "" then
+        server_log("warn", "rexstage remote failed: " .. res.stderr)
         rex.ui.pick{
           title = "打开 Remote Hub 失败",
           placeholder = "按 Esc 关闭",
-          items = { { id = "err", title = res.stderr:match("^[^\n]+") or "rexstage remote failed", subtitle = "检查远端 Rex 设置 → General → Remote Control" } },
+          items = { { id = "err", title = res.stderr:match("^[^\n]+") or "rexstage remote failed", subtitle = "检查远端 Rex 设置 → General → Remote Control", icon = "gear" } },
         }
       end
     end,
@@ -152,16 +193,17 @@ function M.setup(opts)
       if sid ~= "" then table.insert(argv, "-s"); table.insert(argv, sid) end
       if bid ~= "" then table.insert(argv, "-b"); table.insert(argv, bid) end
 
-      local res = rex.exec(argv, { timeout = 8 })
+      local res = exec_cli(argv, 8)
       local targets = nil
       if res and res.code == 0 and res.stdout then
         local ok, decoded = pcall(rex.json.decode, res.stdout)
         if ok then targets = decoded end
       elseif res and res.code ~= 0 and res.stderr and res.stderr ~= "" then
+        server_log("warn", "capture-targets failed: " .. res.stderr)
         rex.ui.pick{
           title = "RexStage 扫描终端目标失败",
           placeholder = "按 Esc 关闭",
-          items = { { id = "err", title = res.stderr:match("^[^\n]+") or "capture-targets failed", subtitle = cwd } },
+          items = { { id = "err", title = res.stderr:match("^[^\n]+") or "capture-targets failed", subtitle = cwd, icon = "gear" } },
         }
         return
       end
@@ -171,7 +213,7 @@ function M.setup(opts)
           title = "当前终端未发现可预览的文件或链接",
           placeholder = "按 Esc 关闭",
           items = {
-            { id = "none", title = "未检测到 URL 或本地预览文件（HTML/图片/视频/PDF/MD）", subtitle = cwd },
+            { id = "none", title = "未检测到 URL 或本地预览文件（HTML/图片/视频/PDF/MD）", subtitle = cwd, icon = "document" },
           },
         }
         return
@@ -181,11 +223,16 @@ function M.setup(opts)
       local by_id = {}
       for _, it in ipairs(targets) do
         by_id[it.id] = it
-        table.insert(pick_items, {
+        local row = {
           id = it.id,
-          title = it.title,
+          title = it.name or it.title,
           subtitle = it.subtitle,
-        })
+          icon = it.is_file and "document" or "globe",
+        }
+        if type(it.badge) == "string" and it.badge ~= "" then
+          row.detail = it.badge
+        end
+        table.insert(pick_items, row)
       end
 
       local chosen = rex.ui.pick{
@@ -201,21 +248,28 @@ function M.setup(opts)
           id = "stage",
           title = "在 RexStage 右侧分屏打开（回车默认）",
           subtitle = "复用当前 Rex Tab 多 Tab 分屏 · 支持实时热更新",
+          detail = "Stage",
+          icon = "globe",
         },
         {
           id = "remote",
           title = "推送到远端设备预览（iPad / iPhone / Remote Mac）",
           subtitle = "走 Rex 加密端口转发直接打开渲染页（支持 MD / HTML / 图 / 视频 / PDF）",
+          detail = "Remote",
+          icon = "server",
         },
         {
           id = "stage_new",
           title = "在 RexStage 新开独立分屏打开",
           subtitle = "并排对照预览",
+          detail = "New Pane",
+          icon = "plus",
         },
         {
           id = "default",
           title = "用系统默认软件打开",
           subtitle = item.is_file and "预览 / QuickTime / 默认编辑器" or "系统默认浏览器",
+          icon = "link",
         },
       }
       if item.is_file then
@@ -223,16 +277,18 @@ function M.setup(opts)
           id = "finder",
           title = "在 Finder 中显示",
           subtitle = item.subtitle,
+          icon = "folder",
         })
       end
       table.insert(actions, {
         id = "copy",
         title = item.is_file and "复制文件路径" or "复制链接地址",
         subtitle = item.subtitle,
+        icon = "document",
       })
 
       local how = rex.ui.pick{
-        title = "Open With: " .. (item.title or chosen),
+        title = "Open With: " .. (item.name or item.title or chosen),
         placeholder = "选择打开方式（回车直接进右侧 RexStage）…",
         items = actions,
       }
@@ -244,15 +300,15 @@ function M.setup(opts)
         if bid ~= "" then table.insert(open_argv, "-b"); table.insert(open_argv, bid) end
         if how == "stage_new" then table.insert(open_argv, "--new-pane") end
         table.insert(open_argv, chosen)
-        rex.exec(open_argv, { timeout = 15 })
+        exec_cli(open_argv, 15)
       elseif how == "remote" then
-        rex.exec({ CLI, "remote", chosen }, { timeout = 15 })
+        exec_cli({ CLI, "remote", chosen }, 15)
       elseif how == "default" then
-        rex.exec({ CLI, "open-external", chosen }, { timeout = 5 })
+        exec_cli({ CLI, "open-external", chosen }, 5)
       elseif how == "finder" then
-        rex.exec({ "/usr/bin/open", "-R", chosen }, { timeout = 5 })
+        exec_cli({ "/usr/bin/open", "-R", chosen }, 5)
       elseif how == "copy" then
-        rex.exec({ "/bin/sh", "-c", 'printf "%s" "$1" | pbcopy', "_", chosen }, { timeout = 5 })
+        exec_cli({ "/bin/sh", "-c", 'printf "%s" "$1" | pbcopy', "_", chosen }, 5)
       end
     end,
   }

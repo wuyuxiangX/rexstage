@@ -1355,7 +1355,7 @@ def shorten(p):
     return p
 
 def add_file(path_str):
-    p = path_str.strip().rstrip(".,;:!?)\"'\''`>）】》")
+    p = path_str.strip().rstrip(".,;:!?)\"'\''`>）】》，。；：！？「」『』")
     if p.startswith("file://"):
         p = unquote(urlparse(p).path)
     p = os.path.expanduser(p)
@@ -1369,15 +1369,18 @@ def add_file(path_str):
         return
     seen.add(real)
     badge = PREVIEW_EXTS[ext]
+    fname = Path(real).name
     items.append({
         "id": real,
-        "title": f"[{badge}] {Path(real).name}",
+        "name": fname,
+        "badge": badge,
+        "title": f"[{badge}] {fname}",
         "subtitle": shorten(real),
         "is_file": True,
     })
 
 def add_url(u):
-    u = u.strip().rstrip(".,;:!?)\"'\''`>）】》")
+    u = u.strip().rstrip(".,;:!?)\"'\''`>）】》，。；：！？「」『』")
     if u.startswith("file://"):
         add_file(u)
         return
@@ -1400,6 +1403,8 @@ def add_url(u):
             label = f"{label}/{seg}"
     items.append({
         "id": u,
+        "name": label,
+        "badge": "Web",
         "title": f"[Web] {label}",
         "subtitle": u,
         "is_file": False,
@@ -1410,7 +1415,7 @@ for u in reversed(osc8_urls):
     add_url(u)
 
 # 2) Visible lines (newest first)
-url_re = re.compile(r"(?:https?|file)://[^\s\"'\''`<>()\[\]{}）】》]+")
+url_re = re.compile(r"(?:https?|file)://[^\s\"'\''`<>()\[\]{}）】》，。；：！？「」『』]+")
 path_re = re.compile(r"(?<![A-Za-z0-9_/@:-])((?:~|/|\./)?(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,8})")
 
 for line in reversed(clean.splitlines()[-220:]):

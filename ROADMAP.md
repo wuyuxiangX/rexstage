@@ -62,10 +62,11 @@
 
 ---
 
-## Future Ideas (`v0.11+`)
+## Planned: Milestone 7 — Rex 1.1.0 Native Lua Block & Ecosystem Integration (`v0.11+`)
 
-- [ ] Structured data & diff native viewers (`.csv` / `.tsv` filterable table, `.json` tree, `.diff` / `.patch` side-by-side highlight)
-- [ ] Optional Kitty-graphics inline thumbnail inside `rexstage-pane` for instant glance on iPhone Rex before opening full interactive Remote Hub
+- [ ] **Native Lua Block (`rex.block_type` + `rex.tui`)** — Replace shell-backed `rexstage-pane` with a first-class Lua block once Rex Server 1.1.0 stabilizes (`self.state` auto-persistence, rebindable `keys`, ~33 KB idle memory, live `rex config reload` without dropping open Stage panes)
+- [ ] **Drag-and-Drop + Official `open.handlers` Integration** — Accept files dragged directly from Finder or Rex's built-in `com.superlogical.fs.browser`, and register RexStage as the `open.handlers` target for `.md`, `.html`, `.pdf`, and media files (complementing Rex 1.1.0's built-in `com.superlogical.viewer.file` for quick text/Hex/CSV/JSON peeks)
+- [ ] Optional Kitty-graphics inline thumbnail inside the remote Stage block for instant glance on iPhone/iPad Rex before opening full interactive Remote Hub
 - [ ] One-click port-forward handoff from Remote Stage Hub to Mac `localhost` dev servers
-- [ ] Built-in standalone Inbox (usable without external `rex-shelf`) & optional Homebrew tap / prebuilt GitHub Release binary
+- [ ] Built-in standalone Inbox (usable without external shelf scripts) & optional Homebrew tap
 - [ ] Optional Standalone Dock/Overlay Mode for non-Rex terminals (Ghostty, iTerm2, etc.)
